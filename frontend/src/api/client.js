@@ -1,0 +1,100 @@
+/**
+ * HTTP client for the DataInsight AI FastAPI backend.
+ * No API keys or secrets are ever stored or sent from the browser.
+ */
+
+const DEFAULT_API_BASE_URL = 'http://localhost:8000';
+
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
+).replace(/\/+$/, '');
+
+export class ApiError extends Error {
+  constructor(message, { status = 0, code = 'API_ERROR' } = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function parseJsonSafely(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+async function handleResponse(response) {
+  const data = await parseJsonSafely(response);
+  if (!response.ok) {
+    const code = data?.error?.code || `HTTP_${response.status}`;
+    const message =
+      data?.error?.message ||
+      `Request failed with status ${response.status}. Please try again.`;
+    throw new ApiError(message, { status: response.status, code });
+  }
+  return data;
+}
+
+export async function uploadDataset(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+  return handleResponse(response);
+}
+
+export async function fetchDatasetOverview(sessionId) {
+  let response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      }
+    );
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+  return handleResponse(response);
+}
+
+export async function sendChatQuestion(sessionId, question) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        session_id: sessionId,
+        question,
+      }),
+    });
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+  return handleResponse(response);
+}
