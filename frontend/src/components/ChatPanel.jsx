@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import PlotlyChart from './PlotlyChart';
 
 const MAX_QUESTION_LENGTH = 2000;
 
@@ -49,7 +50,10 @@ export default function ChatPanel({
           ? `What are the top categories in ${overview.categorical_columns[0]}?`
           : null,
         overview.categorical_columns?.[0] && overview.numeric_columns?.[0]
-          ? `What is the total ${overview.numeric_columns[0]} grouped by ${overview.categorical_columns[0]}?`
+          ? `Plot a bar chart of total ${overview.numeric_columns[0]} by ${overview.categorical_columns[0]}`
+          : null,
+        overview.numeric_columns?.[0]
+          ? `Show a histogram of ${overview.numeric_columns[0]}`
           : null,
       ].filter(Boolean)
     : [];
@@ -104,6 +108,15 @@ export default function ChatPanel({
               </div>
               {/* Strictly render text as plain text (no raw HTML injection). */}
               <div className="message-body">{msg.content}</div>
+              {msg.role === 'assistant' &&
+                Array.isArray(msg.charts) &&
+                msg.charts.length > 0 && (
+                  <div className="message-charts">
+                    {msg.charts.map((chart, idx) => (
+                      <PlotlyChart key={idx} chart={chart} />
+                    ))}
+                  </div>
+                )}
               {msg.role === 'assistant' &&
                 Array.isArray(msg.toolSummary) &&
                 msg.toolSummary.length > 0 && (

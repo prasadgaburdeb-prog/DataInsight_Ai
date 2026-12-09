@@ -12,6 +12,7 @@ from app.analytics.loader import ALLOWED_EXTENSIONS, load_dataset
 from app.analytics.profiling import build_dataset_overview
 from app.core.config import AnalyticsLimits
 from app.schemas.api import (
+    ChartSpecSchema,
     ChatRequest,
     ChatResponse,
     DatasetOverviewSchema,
@@ -175,4 +176,5 @@ async def chat_with_dataset(
     return ChatResponse(
         answer=agent_result.answer,
         tool_summary=[ToolSummaryItem(**item) for item in agent_result.tool_summary],
+        charts=[ChartSpecSchema(**chart) for chart in agent_result.charts],
     )

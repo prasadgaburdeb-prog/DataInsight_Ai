@@ -18,7 +18,8 @@ React + Vite UI
                     ├── get_dataset_overview
                     ├── get_numeric_summary
                     ├── get_category_frequencies
-                    └── get_grouped_sum
+                    ├── get_grouped_sum
+                    └── generate_chart (Plotly: bar, line, scatter, histogram)
 ```
 
 ---
@@ -95,7 +96,7 @@ Open `http://localhost:5173` in your browser. A sample dataset is included at `d
 | `GET /` | None | `{"status": "ok"}` |
 | `POST /api/upload` | `multipart/form-data` (`file`: `.csv` or `.xlsx`) | `{"session_id", "filename", "overview"}` |
 | `GET /api/dataset/{session_id}` | Path parameter `session_id` | Dataset overview object (`404` if unknown/expired) |
-| `POST /api/chat` | JSON `{"session_id", "question"}` | `{"answer", "tool_summary"}` |
+| `POST /api/chat` | JSON `{"session_id", "question"}` | `{"answer", "tool_summary", "charts"}` |
 
 ### Controlled Error Shape
 

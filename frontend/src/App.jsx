@@ -65,6 +65,7 @@ export default function App() {
         role: 'assistant',
         content: data.answer,
         toolSummary: data.tool_summary || [],
+        charts: data.charts || [],
       };
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (err) {

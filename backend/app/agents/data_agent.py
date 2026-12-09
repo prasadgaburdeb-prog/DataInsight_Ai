@@ -11,6 +11,11 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from app.analytics.charts import (
+    MAX_HIST_BINS,
+    MIN_HIST_BINS,
+    build_chart_spec,
+)
 from app.analytics.exceptions import AnalyticsError, ToolValidationError
 from app.analytics.profiling import build_dataset_overview
 from app.analytics.serialization import sanitize_for_json
@@ -34,6 +39,7 @@ ALLOWLISTED_TOOL_NAMES: frozenset[str] = frozenset(
         "get_numeric_summary",
         "get_category_frequencies",
         "get_grouped_sum",
+        "generate_chart",
     }
 )
 
@@ -112,6 +118,7 @@ class AgentResponse:
 
     answer: str
     tool_summary: list[dict[str, Any]] = field(default_factory=list)
+    charts: list[dict[str, Any]] = field(default_factory=list)
     model: str = ""
 
 
@@ -201,6 +208,51 @@ def build_tool_declarations() -> list[types.FunctionDeclaration]:
                 "additionalProperties": False,
             },
         ),
+        types.FunctionDeclaration(
+            name="generate_chart",
+            description=(
+                "Generate an interactive Plotly chart specification from validated dataset values. "
+                "Supported chart types: 'bar' (category counts if y_column omitted, or grouped sum if y_column provided), "
+                "'histogram' (distribution of a numeric x_column), 'line' (numeric y_column over x_column), "
+                "and 'scatter' (numeric y_column vs numeric x_column)."
+            ),
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "chart_type": {
+                        "type": "string",
+                        "enum": ["bar", "line", "scatter", "histogram"],
+                        "description": "Approved chart type to generate.",
+                    },
+                    "x_column": {
+                        "type": "string",
+                        "description": "Exact name of the x-axis (or primary/grouping) column.",
+                    },
+                    "y_column": {
+                        "type": "string",
+                        "description": "Exact name of the numeric y-axis column (required for line/scatter; optional for bar).",
+                    },
+                    "top_n": {
+                        "type": "integer",
+                        "description": f"Maximum number of bars for bar charts (1-{MAX_TOP_N}).",
+                        "minimum": 1,
+                        "maximum": MAX_TOP_N,
+                    },
+                    "nbins": {
+                        "type": "integer",
+                        "description": f"Number of bins for histograms ({MIN_HIST_BINS}-{MAX_HIST_BINS}).",
+                        "minimum": MIN_HIST_BINS,
+                        "maximum": MAX_HIST_BINS,
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Optional short plain-text chart title.",
+                    },
+                },
+                "required": ["chart_type", "x_column"],
+                "additionalProperties": False,
+            },
+        ),
     ]
 
 
@@ -232,6 +284,8 @@ def execute_allowlisted_tool(
     df: pd.DataFrame,
     tool_name: str,
     raw_args: dict[str, Any] | None,
+    *,
+    charts_sink: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], ToolCallRecord]:
     """Validate and execute one allowlisted deterministic tool.
 
@@ -279,6 +333,26 @@ def execute_allowlisted_tool(
                 value_column=args["value_column"],
                 top_n=top_n,
             )
+        elif tool_name == "generate_chart":
+            _validate_allowed_keys(
+                args,
+                allowed={"chart_type", "x_column", "y_column", "top_n", "nbins", "title"},
+                required={"chart_type", "x_column"},
+            )
+            top_n = _coerce_strict_int(args["top_n"], "top_n") if "top_n" in args else 15
+            nbins = _coerce_strict_int(args["nbins"], "nbins") if "nbins" in args else 20
+            chart_spec, metadata = build_chart_spec(
+                df,
+                chart_type=args["chart_type"],
+                x_column=args["x_column"],
+                y_column=args.get("y_column"),
+                top_n=top_n,
+                nbins=nbins,
+                title=args.get("title"),
+            )
+            if charts_sink is not None:
+                charts_sink.append(chart_spec)
+            result = metadata
         else:  # pragma: no cover - guarded by ALLOWLISTED_TOOL_NAMES
             raise ToolValidationError(f"Unknown tool '{tool_name}'.")
 
@@ -461,6 +535,7 @@ class DataAnalysisAgent:
         ]
 
         tool_records: list[ToolCallRecord] = []
+        collected_charts: list[dict[str, Any]] = []
         tool_calls_used = 0
         max_tool_calls = self.config.max_tool_calls
 
@@ -473,6 +548,7 @@ class DataAnalysisAgent:
                 return AgentResponse(
                     answer=_extract_text(response),
                     tool_summary=[r.to_dict() for r in tool_records],
+                    charts=collected_charts,
                     model=self.config.model,
                 )
 
@@ -515,7 +591,9 @@ class DataAnalysisAgent:
                     )
                 else:
                     tool_calls_used += 1
-                    payload, record = execute_allowlisted_tool(df, fc_name, fc_args)
+                    payload, record = execute_allowlisted_tool(
+                        df, fc_name, fc_args, charts_sink=collected_charts
+                    )
                     tool_records.append(record)
 
                 part_kwargs: dict[str, Any] = {
@@ -534,5 +612,6 @@ class DataAnalysisAgent:
                 return AgentResponse(
                     answer=_extract_text(final_response),
                     tool_summary=[r.to_dict() for r in tool_records],
+                    charts=collected_charts,
                     model=self.config.model,
                 )

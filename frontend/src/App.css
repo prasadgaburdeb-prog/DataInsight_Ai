@@ -357,6 +357,11 @@ body {
   color: var(--text);
 }
 
+.message--assistant:has(.message-charts) {
+  width: 100%;
+  max-width: 100%;
+}
+
 .message--loading {
   opacity: 0.8;
   font-style: italic;
@@ -375,6 +380,35 @@ body {
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 0.93rem;
+}
+
+.message-charts {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.chart-card {
+  width: 100%;
+  min-width: 280px;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem;
+  overflow: hidden;
+}
+
+.chart-canvas {
+  width: 100%;
+  height: 340px;
+}
+
+.chart-notes {
+  margin: 0.35rem 0 0.15rem;
+  padding-left: 1.2rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .tool-summary {

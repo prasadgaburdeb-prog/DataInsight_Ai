@@ -321,3 +321,32 @@ def test_cors_explicit_origins_and_wildcard_rejection() -> None:
         },
     )
     assert "access-control-allow-origin" not in blocked.headers
+
+
+def test_chat_returns_validated_plotly_charts_when_tool_invoked() -> None:
+    agent = _make_fake_agent(
+        [
+            _fc_turn("generate_chart", {"chart_type": "bar", "x_column": "region", "y_column": "revenue"}),
+            _text_turn("Rendered a bar chart of total revenue by region."),
+        ]
+    )
+    app = create_app(agent_factory=lambda: agent)
+    client = TestClient(app)
+
+    up = client.post(
+        "/api/upload",
+        files={"file": ("sales.csv", b"region,revenue\nNorth,100\nSouth,200\n", "text/csv")},
+    )
+    session_id = up.json()["session_id"]
+
+    chat = client.post(
+        "/api/chat",
+        json={"session_id": session_id, "question": "Plot revenue by region"},
+    )
+    assert chat.status_code == 200
+    body = chat.json()
+    assert len(body["charts"]) == 1
+    assert body["charts"][0]["chart_type"] == "bar"
+    assert body["charts"][0]["data"][0]["x"] == ["South", "North"]
+    assert body["charts"][0]["data"][0]["y"] == [200.0, 100.0]
+

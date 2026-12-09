@@ -41,9 +41,18 @@ class ToolSummaryItem(BaseModel):
     error_code: str | None = None
 
 
+class ChartSpecSchema(BaseModel):
+    chart_type: str
+    title: str
+    data: list[dict[str, Any]]
+    layout: dict[str, Any]
+    notes: list[str] = Field(default_factory=list)
+
+
 class ChatResponse(BaseModel):
     answer: str
     tool_summary: list[ToolSummaryItem] = Field(default_factory=list)
+    charts: list[ChartSpecSchema] = Field(default_factory=list)
 
 
 class ErrorDetail(BaseModel):

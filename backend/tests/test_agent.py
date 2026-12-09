@@ -318,3 +318,33 @@ def test_api_error_mapping_and_secret_redaction(
 
     assert "TEST_SECRET_KEY_XYZ" not in str(exc_info.value)
     assert "TEST_SECRET_KEY_XYZ" not in caplog.text
+
+
+def test_generate_chart_tool_attaches_deterministic_spec_without_llm_json() -> None:
+    df = _fixture_df()
+    fake_client = FakeGenAIClient(
+        [
+            _fc_response(
+                [("generate_chart", {"chart_type": "bar", "x_column": "region", "y_column": "revenue"})]
+            ),
+            _text_response("Here is the bar chart of total revenue by region (North=40.0, South=40.0)."),
+        ]
+    )
+
+    agent = DataAnalysisAgent(config=_make_config(), client=fake_client)
+    res = agent.analyze(df, "Plot a bar chart of revenue by region.")
+
+    assert len(res.charts) == 1
+    chart = res.charts[0]
+    assert chart["chart_type"] == "bar"
+    assert chart["data"][0]["x"] == ["North", "South"]
+    assert chart["data"][0]["y"] == [40.0, 40.0]
+    assert res.tool_summary[0]["tool"] == "generate_chart"
+    assert res.tool_summary[0]["status"] == "ok"
+
+    # Gemini receives compact metadata, not raw Plotly trace/layout objects
+    fn_resp = fake_client.models.calls[1]["contents"][2].parts[0].function_response.response
+    assert fn_resp["ok"] is True
+    assert "data" not in fn_resp["result"]
+    assert fn_resp["result"]["grand_total"] == pytest.approx(80.0)
+
