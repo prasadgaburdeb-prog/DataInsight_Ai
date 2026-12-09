@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ApiError, sendChatQuestion, uploadDataset } from './api/client';
 import ChatPanel from './components/ChatPanel';
+import CleaningPanel from './components/CleaningPanel';
 import DatasetOverview from './components/DatasetOverview';
 import UploadPanel from './components/UploadPanel';
 import './App.css';
@@ -10,6 +11,7 @@ export default function App() {
   const [filename, setFilename] = useState('');
   const [overview, setOverview] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [activeSidebarTab, setActiveSidebarTab] = useState('overview');
 
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -33,6 +35,7 @@ export default function App() {
       setFilename(data.filename);
       setOverview(data.overview);
       setMessages([]);
+      setActiveSidebarTab('overview');
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -92,6 +95,7 @@ export default function App() {
     setFilename('');
     setOverview(null);
     setMessages([]);
+    setActiveSidebarTab('overview');
     setUploadError('');
     setChatError('');
   };
@@ -116,12 +120,49 @@ export default function App() {
               error={uploadError}
             />
           ) : (
-            <DatasetOverview
-              filename={filename}
-              overview={overview}
-              onReset={handleReset}
-              disabled={isSending}
-            />
+            <div className="sidebar-stack">
+              <div className="sidebar-tabs" role="tablist" aria-label="Dataset workspace tabs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeSidebarTab === 'overview'}
+                  className={`sidebar-tab ${
+                    activeSidebarTab === 'overview' ? 'sidebar-tab--active' : ''
+                  }`}
+                  onClick={() => setActiveSidebarTab('overview')}
+                >
+                  Overview
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeSidebarTab === 'clean'}
+                  className={`sidebar-tab ${
+                    activeSidebarTab === 'clean' ? 'sidebar-tab--active' : ''
+                  }`}
+                  onClick={() => setActiveSidebarTab('clean')}
+                >
+                  Clean Data
+                </button>
+              </div>
+
+              {activeSidebarTab === 'overview' ? (
+                <DatasetOverview
+                  filename={filename}
+                  overview={overview}
+                  onReset={handleReset}
+                  disabled={isSending}
+                />
+              ) : (
+                <CleaningPanel
+                  sessionId={sessionId}
+                  filename={filename}
+                  overview={overview}
+                  onOverviewChange={setOverview}
+                  disabled={isSending}
+                />
+              )}
+            </div>
           )}
         </aside>
 

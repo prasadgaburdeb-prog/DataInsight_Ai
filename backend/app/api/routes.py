@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
 
 from app.agents.data_agent import MAX_QUESTION_LENGTH, AgentInputError
+from app.analytics.cleaning import apply_cleaning, diagnose_dataset, preview_cleaning
 from app.analytics.exceptions import FileTooLargeError, UnsupportedFileError
 from app.analytics.loader import ALLOWED_EXTENSIONS, load_dataset
 from app.analytics.profiling import build_dataset_overview
@@ -15,12 +16,16 @@ from app.schemas.api import (
     ChartSpecSchema,
     ChatRequest,
     ChatResponse,
+    CleaningPreviewResponse,
+    CleaningRequest,
+    CleaningStateResponse,
+    DataQualityResponse,
     DatasetOverviewSchema,
     HealthResponse,
     ToolSummaryItem,
     UploadResponse,
 )
-from app.services.session_store import InMemorySessionStore
+from app.services.session_store import DatasetSession, InMemorySessionStore
 
 router = APIRouter()
 
@@ -61,6 +66,33 @@ def _get_store(request: Request) -> InMemorySessionStore:
 
 def _get_limits(request: Request) -> AnalyticsLimits:
     return request.app.state.analytics_limits
+
+
+def _require_session(request: Request, session_id: str) -> DatasetSession:
+    session = _get_store(request).get_session(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "Dataset session not found or expired. Please upload a dataset.",
+            },
+        )
+    return session
+
+
+def _build_quality_response(session: DatasetSession) -> DataQualityResponse:
+    diagnostics = diagnose_dataset(session.df)
+    return DataQualityResponse(
+        missing_values=diagnostics["missing_values"],
+        duplicate_row_count=diagnostics["duplicate_row_count"],
+        outliers=diagnostics["outliers"],
+        inconsistent_types=diagnostics["inconsistent_types"],
+        version_number=session.version_number,
+        is_modified=session.is_modified,
+        can_undo=session.can_undo,
+        applied_steps=list(session.applied_steps),
+    )
 
 
 @router.get("/", response_model=HealthResponse, tags=["health"])
@@ -177,4 +209,142 @@ async def chat_with_dataset(
         answer=agent_result.answer,
         tool_summary=[ToolSummaryItem(**item) for item in agent_result.tool_summary],
         charts=[ChartSpecSchema(**chart) for chart in agent_result.charts],
+    )
+
+
+@router.get(
+    "/api/dataset/{session_id}/quality",
+    response_model=DataQualityResponse,
+    tags=["cleaning"],
+)
+async def get_dataset_quality(
+    session_id: str,
+    request: Request,
+) -> DataQualityResponse:
+    """Run deterministic data-quality diagnostics on the active dataset version (FR-08)."""
+    session = _require_session(request, session_id)
+    return _build_quality_response(session)
+
+
+@router.post(
+    "/api/dataset/{session_id}/cleaning/preview",
+    response_model=CleaningPreviewResponse,
+    tags=["cleaning"],
+)
+async def preview_dataset_cleaning(
+    session_id: str,
+    payload: CleaningRequest,
+    request: Request,
+) -> CleaningPreviewResponse:
+    """Preview a cleaning operation on a copy without mutating the session dataset."""
+    session = _require_session(request, session_id)
+    summary = preview_cleaning(
+        df=session.df,
+        operation=payload.operation,
+        column=payload.column,
+        strategy=payload.strategy,
+        fill_value=payload.fill_value,
+    )
+    return CleaningPreviewResponse(**summary)
+
+
+@router.post(
+    "/api/dataset/{session_id}/cleaning/apply",
+    response_model=CleaningStateResponse,
+    tags=["cleaning"],
+)
+async def apply_dataset_cleaning(
+    session_id: str,
+    payload: CleaningRequest,
+    request: Request,
+) -> CleaningStateResponse:
+    """Apply an allowlisted cleaning operation, preserving the original dataset and undo stack."""
+    session = _require_session(request, session_id)
+    cleaned_df, summary = apply_cleaning(
+        df=session.df,
+        operation=payload.operation,
+        column=payload.column,
+        strategy=payload.strategy,
+        fill_value=payload.fill_value,
+    )
+    new_overview = build_dataset_overview(cleaned_df)
+    updated_session = _get_store(request).apply_transformation(
+        session_id=session.session_id,
+        new_df=cleaned_df,
+        new_overview=new_overview,
+        description=summary["description"],
+    )
+    if updated_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "Dataset session not found or expired. Please upload a dataset.",
+            },
+        )
+    return CleaningStateResponse(
+        overview=DatasetOverviewSchema(**updated_session.overview),
+        quality=_build_quality_response(updated_session),
+        message=f"Applied: {summary['description']} (v{updated_session.version_number}).",
+    )
+
+
+@router.post(
+    "/api/dataset/{session_id}/cleaning/undo",
+    response_model=CleaningStateResponse,
+    tags=["cleaning"],
+)
+async def undo_dataset_cleaning(
+    session_id: str,
+    request: Request,
+) -> CleaningStateResponse:
+    """Revert the active dataset to the previous version in the undo stack."""
+    _require_session(request, session_id)
+    reverted = _get_store(request).undo_transformation(session_id)
+    if reverted is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "Dataset session not found or expired. Please upload a dataset.",
+            },
+        )
+    version_label = "Original" if reverted.version_number == 0 else f"v{reverted.version_number}"
+    return CleaningStateResponse(
+        overview=DatasetOverviewSchema(**reverted.overview),
+        quality=_build_quality_response(reverted),
+        message=f"Reverted dataset to {version_label}.",
+    )
+
+
+@router.post(
+    "/api/dataset/{session_id}/cleaning/reset",
+    response_model=CleaningStateResponse,
+    tags=["cleaning"],
+)
+async def reset_dataset_cleaning(
+    session_id: str,
+    request: Request,
+) -> CleaningStateResponse:
+    """Restore the active dataset to the untouched original uploaded version."""
+    current = _require_session(request, session_id)
+    was_modified = current.is_modified
+    restored = _get_store(request).reset_to_original(session_id)
+    if restored is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "code": "SESSION_NOT_FOUND",
+                "message": "Dataset session not found or expired. Please upload a dataset.",
+            },
+        )
+    msg = (
+        "Dataset reset to original version."
+        if was_modified
+        else "Dataset is already at the original version."
+    )
+    return CleaningStateResponse(
+        overview=DatasetOverviewSchema(**restored.overview),
+        quality=_build_quality_response(restored),
+        message=msg,
     )

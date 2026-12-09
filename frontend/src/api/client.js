@@ -98,3 +98,83 @@ export async function sendChatQuestion(sessionId, question) {
   }
   return handleResponse(response);
 }
+
+async function requestJson(url, options = {}) {
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+  return handleResponse(response);
+}
+
+function buildCleaningBody(payload = {}) {
+  return JSON.stringify({
+    operation: payload.operation,
+    column: payload.column ?? null,
+    strategy: payload.strategy ?? null,
+    fill_value: payload.fill_value ?? null,
+  });
+}
+
+export async function fetchDataQuality(sessionId) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/quality`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    }
+  );
+}
+
+export async function previewCleaning(sessionId, payload) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/preview`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: buildCleaningBody(payload),
+    }
+  );
+}
+
+export async function applyCleaning(sessionId, payload) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/apply`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: buildCleaningBody(payload),
+    }
+  );
+}
+
+export async function undoCleaning(sessionId) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/undo`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    }
+  );
+}
+
+export async function resetDatasetToOriginal(sessionId) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/reset`,
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    }
+  );
+}

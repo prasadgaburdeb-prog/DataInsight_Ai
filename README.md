@@ -9,10 +9,11 @@ Upload a CSV or XLSX dataset, inspect its deterministic profile (dimensions, col
 ## Architecture
 
 ```
-React + Vite UI
-  └─► FastAPI API (/api/upload, /api/dataset/{session_id}, /api/chat)
+React + Vite UI (Overview, Clean Data, Chat & Plotly Charts)
+  └─► FastAPI API (/api/upload, /api/dataset/{session_id}, /api/dataset/{session_id}/quality, /api/dataset/{session_id}/cleaning/*, /api/chat)
         ├─► Safe CSV/XLSX Loader & Profiler (Pandas / openpyxl)
-        ├─► In-Memory Session Store (Local MVP only)
+        ├─► Deterministic Cleaning Engine (preview / apply on copies only)
+        ├─► Versioned In-Memory Session Store (immutable original + bounded undo stack)
         └─► Gemini Agent (google-genai)
               └─► Allowlisted Deterministic Pandas Tools
                     ├── get_dataset_overview
@@ -97,6 +98,17 @@ Open `http://localhost:5173` in your browser. A sample dataset is included at `d
 | `POST /api/upload` | `multipart/form-data` (`file`: `.csv` or `.xlsx`) | `{"session_id", "filename", "overview"}` |
 | `GET /api/dataset/{session_id}` | Path parameter `session_id` | Dataset overview object (`404` if unknown/expired) |
 | `POST /api/chat` | JSON `{"session_id", "question"}` | `{"answer", "tool_summary", "charts"}` |
+| `GET /api/dataset/{session_id}/quality` | Path parameter `session_id` | Data-quality report (missing values, duplicates, IQR outliers, inconsistent types) + version state |
+| `POST /api/dataset/{session_id}/cleaning/preview` | JSON `{"operation", "column", "strategy", "fill_value"}` | Before/after preview metrics computed on a copy without mutating session state |
+| `POST /api/dataset/{session_id}/cleaning/apply` | JSON `{"operation", "column", "strategy", "fill_value"}` | `{"overview", "quality", "message"}` after pushing previous state to undo stack |
+| `POST /api/dataset/{session_id}/cleaning/undo` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to previous version (`400` if already Original) |
+| `POST /api/dataset/{session_id}/cleaning/reset` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to the immutable original dataset |
+
+### Data Cleaning & Undo/Reset Workflow (Phase 6B)
+
+- **Allowlisted operations:** `drop_duplicates`, `drop_missing_rows`, `fill_missing` (`mean`, `median`, `mode`, `constant`), `trim_whitespace`, and `cap_outliers_iqr`.
+- **Two-step confirmation:** Open the **Clean Data** tab, inspect detected issues, click **Preview** to review exact before/after row, null, and duplicate counts, then click **Apply Change**.
+- **Non-destructive versioning:** The original uploaded DataFrame is never mutated. Every applied step increments the version badge (`Original` → `v1`, `v2`, ...) and updates both the Overview panel and subsequent `/api/chat` queries. Use **Undo Last** to step back or **Reset to Original** at any time.
 
 ### Controlled Error Shape
 
@@ -145,7 +157,7 @@ npm run build
 2. **Single-user local scope:** Authentication, authorization, and per-user session ownership are not yet implemented in the MVP.
 3. **Excel workbook scope:** Only the active (first) worksheet of `.xlsx` workbooks is parsed.
 4. **Plain-text chat rendering:** Assistant responses render strictly as plain text (no Markdown/HTML parsing).
-5. **Post-MVP features (Phase 6):** Interactive Plotly charts, cleaning previews with undo/reset, PDF report export, persistent database-backed sessions, and optional RAG/memory are deferred until after MVP acceptance.
+5. **Remaining post-MVP roadmap:** PDF report export, persistent database-backed sessions, and optional RAG/memory are deferred for later phases (interactive Plotly charts and cleaning previews with undo/reset are implemented in Phases 6A and 6B).
 
 ---
 

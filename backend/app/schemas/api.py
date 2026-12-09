@@ -62,3 +62,59 @@ class ErrorDetail(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: ErrorDetail
+
+
+class MissingValueIssueSchema(BaseModel):
+    column: str
+    null_count: int
+    null_percentage: float
+
+
+class OutlierIssueSchema(BaseModel):
+    column: str
+    outlier_count: int
+    lower_bound: float
+    upper_bound: float
+
+
+class InconsistentTypeIssueSchema(BaseModel):
+    column: str
+    details: str
+
+
+class DataQualityResponse(BaseModel):
+    missing_values: list[MissingValueIssueSchema] = Field(default_factory=list)
+    duplicate_row_count: int
+    outliers: list[OutlierIssueSchema] = Field(default_factory=list)
+    inconsistent_types: list[InconsistentTypeIssueSchema] = Field(default_factory=list)
+    version_number: int = 0
+    is_modified: bool = False
+    can_undo: bool = False
+    applied_steps: list[str] = Field(default_factory=list)
+
+
+class CleaningRequest(BaseModel):
+    operation: str
+    column: str | None = None
+    strategy: str | None = None
+    fill_value: Any = None
+
+
+class CleaningPreviewResponse(BaseModel):
+    operation: str
+    description: str
+    before_row_count: int
+    after_row_count: int
+    rows_affected: int
+    cells_affected: int
+    before_null_total: int
+    after_null_total: int
+    before_duplicate_rows: int
+    after_duplicate_rows: int
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CleaningStateResponse(BaseModel):
+    overview: DatasetOverviewSchema
+    quality: DataQualityResponse
+    message: str
