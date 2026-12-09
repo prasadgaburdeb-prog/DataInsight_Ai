@@ -1,0 +1,9 @@
+region,category,revenue,units
+North,Hardware,120.0,3
+South,Software,200.0,2
+North,Hardware,120.0,3
+East,Services,160.0,4
+South,Hardware,80.0,1
+West,Software,,2
+East,Services,140.0,3
+,Software,100.0,1
