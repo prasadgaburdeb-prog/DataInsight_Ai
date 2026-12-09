@@ -118,3 +118,14 @@ class CleaningStateResponse(BaseModel):
     overview: DatasetOverviewSchema
     quality: DataQualityResponse
     message: str
+
+
+class ReportChatEntry(BaseModel):
+    question: str
+    answer: str
+    tool_summary: list[ToolSummaryItem] = Field(default_factory=list)
+    chart_titles: list[str] = Field(default_factory=list)
+
+
+class ReportExportRequest(BaseModel):
+    messages: list[ReportChatEntry] = Field(default_factory=list)

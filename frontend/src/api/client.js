@@ -178,3 +178,52 @@ export async function resetDatasetToOriginal(sessionId) {
     }
   );
 }
+
+function extractFilenameFromDisposition(headerValue, fallback = 'datainsight_report.pdf') {
+  if (!headerValue || typeof headerValue !== 'string') {
+    return fallback;
+  }
+  const quotedMatch = headerValue.match(/filename="([^"]+)"/i);
+  const plainMatch = headerValue.match(/filename=([^;\s]+)/i);
+  const raw = (quotedMatch?.[1] || plainMatch?.[1] || '').trim();
+  const sanitized = raw.replace(/[/\\]/g, '');
+  return sanitized || fallback;
+}
+
+export async function exportPdfReport(sessionId, messages = []) {
+  let response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/report/pdf`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/pdf, application/json',
+        },
+        body: JSON.stringify({ messages }),
+      }
+    );
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+
+  if (!response.ok) {
+    const data = await parseJsonSafely(response);
+    const code = data?.error?.code || `HTTP_${response.status}`;
+    const message =
+      data?.error?.message ||
+      `Request failed with status ${response.status}. Please try again.`;
+    throw new ApiError(message, { status: response.status, code });
+  }
+
+  const blob = await response.blob();
+  const filename = extractFilenameFromDisposition(
+    response.headers.get('Content-Disposition'),
+    'datainsight_report.pdf'
+  );
+  return { blob, filename };
+}

@@ -1,10 +1,36 @@
 import { useRef, useState } from 'react';
-import { ApiError, sendChatQuestion, uploadDataset } from './api/client';
+import {
+  ApiError,
+  exportPdfReport,
+  sendChatQuestion,
+  uploadDataset,
+} from './api/client';
 import ChatPanel from './components/ChatPanel';
 import CleaningPanel from './components/CleaningPanel';
 import DatasetOverview from './components/DatasetOverview';
 import UploadPanel from './components/UploadPanel';
 import './App.css';
+
+function buildReportEntries(chatMessages) {
+  const entries = [];
+  for (let i = 0; i < chatMessages.length; i += 1) {
+    const current = chatMessages[i];
+    if (current?.role !== 'user') continue;
+    const next = chatMessages[i + 1];
+    if (next && next.role === 'assistant') {
+      entries.push({
+        question: current.content || '',
+        answer: next.content || '',
+        tool_summary: Array.isArray(next.toolSummary) ? next.toolSummary : [],
+        chart_titles: Array.isArray(next.charts)
+          ? next.charts.map((c) => c?.title).filter(Boolean)
+          : [],
+      });
+      i += 1;
+    }
+  }
+  return entries;
+}
 
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
@@ -15,12 +41,15 @@ export default function App() {
 
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [chatError, setChatError] = useState('');
+  const [exportError, setExportError] = useState('');
 
   // Synchronous in-flight guards prevent duplicate submissions on rapid clicks
   const uploadInFlightRef = useRef(false);
   const chatInFlightRef = useRef(false);
+  const exportInFlightRef = useRef(false);
 
   const handleUpload = async (file) => {
     if (uploadInFlightRef.current) return;
@@ -28,6 +57,7 @@ export default function App() {
     setIsUploading(true);
     setUploadError('');
     setChatError('');
+    setExportError('');
 
     try {
       const data = await uploadDataset(file);
@@ -89,8 +119,49 @@ export default function App() {
     }
   };
 
+  const handleExportPdf = async () => {
+    if (!sessionId || exportInFlightRef.current || isSending) return;
+    exportInFlightRef.current = true;
+    setIsExportingPdf(true);
+    setExportError('');
+
+    try {
+      const reportEntries = buildReportEntries(messages).slice(-50);
+      const { blob, filename: reportFilename } = await exportPdfReport(
+        sessionId,
+        reportEntries
+      );
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = reportFilename || 'datainsight_report.pdf';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+        setExportError(
+          'Your dataset session expired (the server may have restarted). Please click "New Dataset" and upload your file again.'
+        );
+      } else {
+        setExportError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unexpected error while exporting the PDF report.'
+        );
+      }
+    } finally {
+      setIsExportingPdf(false);
+      exportInFlightRef.current = false;
+    }
+  };
+
   const handleReset = () => {
-    if (isUploading || isSending) return;
+    if (isUploading || isSending || isExportingPdf) return;
     setSessionId(null);
     setFilename('');
     setOverview(null);
@@ -98,6 +169,7 @@ export default function App() {
     setActiveSidebarTab('overview');
     setUploadError('');
     setChatError('');
+    setExportError('');
   };
 
   return (
@@ -151,6 +223,9 @@ export default function App() {
                   filename={filename}
                   overview={overview}
                   onReset={handleReset}
+                  onExportPdf={handleExportPdf}
+                  isExportingPdf={isExportingPdf}
+                  exportError={exportError}
                   disabled={isSending}
                 />
               ) : (

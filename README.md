@@ -9,10 +9,11 @@ Upload a CSV or XLSX dataset, inspect its deterministic profile (dimensions, col
 ## Architecture
 
 ```
-React + Vite UI (Overview, Clean Data, Chat & Plotly Charts)
-  └─► FastAPI API (/api/upload, /api/dataset/{session_id}, /api/dataset/{session_id}/quality, /api/dataset/{session_id}/cleaning/*, /api/chat)
+React + Vite UI (Overview, Clean Data, PDF Export, Chat & Plotly Charts)
+  └─► FastAPI API (/api/upload, /api/dataset/{session_id}, /api/dataset/{session_id}/quality, /api/dataset/{session_id}/cleaning/*, /api/dataset/{session_id}/report/pdf, /api/chat)
         ├─► Safe CSV/XLSX Loader & Profiler (Pandas / openpyxl)
         ├─► Deterministic Cleaning Engine (preview / apply on copies only)
+        ├─► PDF Report Generator (fpdf2: computed findings + model explanations)
         ├─► Versioned In-Memory Session Store (immutable original + bounded undo stack)
         └─► Gemini Agent (google-genai)
               └─► Allowlisted Deterministic Pandas Tools
@@ -103,12 +104,18 @@ Open `http://localhost:5173` in your browser. A sample dataset is included at `d
 | `POST /api/dataset/{session_id}/cleaning/apply` | JSON `{"operation", "column", "strategy", "fill_value"}` | `{"overview", "quality", "message"}` after pushing previous state to undo stack |
 | `POST /api/dataset/{session_id}/cleaning/undo` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to previous version (`400` if already Original) |
 | `POST /api/dataset/{session_id}/cleaning/reset` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to the immutable original dataset |
+| `POST /api/dataset/{session_id}/report/pdf` | JSON `{"messages": [{"question", "answer", "tool_summary", "chart_titles"}]}` | `application/pdf` attachment (`Content-Disposition: attachment; filename="..._report.pdf"`) |
 
 ### Data Cleaning & Undo/Reset Workflow (Phase 6B)
 
 - **Allowlisted operations:** `drop_duplicates`, `drop_missing_rows`, `fill_missing` (`mean`, `median`, `mode`, `constant`), `trim_whitespace`, and `cap_outliers_iqr`.
 - **Two-step confirmation:** Open the **Clean Data** tab, inspect detected issues, click **Preview** to review exact before/after row, null, and duplicate counts, then click **Apply Change**.
 - **Non-destructive versioning:** The original uploaded DataFrame is never mutated. Every applied step increments the version badge (`Original` → `v1`, `v2`, ...) and updates both the Overview panel and subsequent `/api/chat` queries. Use **Undo Last** to step back or **Reset to Original** at any time.
+
+### PDF Report Export (Phase 6C)
+
+- Click **Export PDF** in the **Dataset Overview** panel to generate and download a formatted PDF report via `POST /api/dataset/{session_id}/report/pdf`.
+- Reports include dataset identity (filename, version state, applied cleaning steps, UTC analysis timestamp), methodology/caveats, and **clearly separate deterministic computed findings** (Pandas overview metrics, numeric summaries, top category frequencies, and data-quality diagnostics) from **model-generated explanations** (Gemini AI Q&A pairs, tool summaries, and chart titles).
 
 ### Controlled Error Shape
 
@@ -157,7 +164,7 @@ npm run build
 2. **Single-user local scope:** Authentication, authorization, and per-user session ownership are not yet implemented in the MVP.
 3. **Excel workbook scope:** Only the active (first) worksheet of `.xlsx` workbooks is parsed.
 4. **Plain-text chat rendering:** Assistant responses render strictly as plain text (no Markdown/HTML parsing).
-5. **Remaining post-MVP roadmap:** PDF report export, persistent database-backed sessions, and optional RAG/memory are deferred for later phases (interactive Plotly charts and cleaning previews with undo/reset are implemented in Phases 6A and 6B).
+5. **Remaining post-MVP roadmap:** Persistent database-backed sessions and optional RAG/memory are deferred for later phases (interactive Plotly charts, cleaning previews with undo/reset, and PDF report export are implemented in Phases 6A, 6B, and 6C).
 
 ---
 

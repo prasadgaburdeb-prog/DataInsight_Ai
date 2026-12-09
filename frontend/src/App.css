@@ -151,8 +151,26 @@ body {
 }
 
 /* Overview */
+.overview-header {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 .overview-title-group {
   min-width: 0;
+  flex: 1 1 160px;
+}
+
+.overview-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.overview-alert {
+  margin-top: 0;
+  margin-bottom: 1rem;
 }
 
 .filename-label {
@@ -495,6 +513,12 @@ body {
   background: #e2e8f0;
 }
 
+.btn--sm {
+  padding: 0.45rem 0.78rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
 .alert {
   border-radius: 8px;
   padding: 0.7rem 0.85rem;
@@ -767,5 +791,14 @@ body {
 
   .message {
     max-width: 94%;
+  }
+
+  .overview-actions {
+    width: 100%;
+  }
+
+  .overview-actions .btn {
+    flex: 1 1 0;
+    text-align: center;
   }
 }

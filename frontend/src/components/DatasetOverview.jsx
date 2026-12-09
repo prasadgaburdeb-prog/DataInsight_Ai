@@ -1,4 +1,12 @@
-export default function DatasetOverview({ filename, overview, onReset, disabled }) {
+export default function DatasetOverview({
+  filename,
+  overview,
+  onReset,
+  onExportPdf,
+  isExportingPdf = false,
+  exportError = '',
+  disabled = false,
+}) {
   if (!overview) return null;
 
   const totalMissing = Object.values(overview.null_counts || {}).reduce(
@@ -6,25 +14,42 @@ export default function DatasetOverview({ filename, overview, onReset, disabled 
     0
   );
   const numericSet = new Set(overview.numeric_columns || []);
+  const actionsDisabled = disabled || isExportingPdf;
 
   return (
     <section className="panel overview-panel" aria-label="Dataset overview">
-      <div className="panel-header">
+      <div className="panel-header overview-header">
         <div className="overview-title-group">
           <h2>Dataset Overview</h2>
           <p className="filename-label" title={filename}>
             {filename}
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn--secondary"
-          onClick={onReset}
-          disabled={disabled}
-        >
-          New Dataset
-        </button>
+        <div className="overview-actions">
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            onClick={onExportPdf}
+            disabled={actionsDisabled}
+          >
+            {isExportingPdf ? 'Exporting...' : 'Export PDF'}
+          </button>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={onReset}
+            disabled={actionsDisabled}
+          >
+            New Dataset
+          </button>
+        </div>
       </div>
+
+      {exportError && (
+        <div className="alert alert--error overview-alert" role="alert">
+          {exportError}
+        </div>
+      )}
 
       <div className="stats-grid">
         <div className="stat-card">

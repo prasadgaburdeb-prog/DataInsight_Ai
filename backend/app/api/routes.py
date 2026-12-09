@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from pathlib import PurePosixPath
+import re
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Body, File, HTTPException, Request, Response, UploadFile, status
 
 from app.agents.data_agent import MAX_QUESTION_LENGTH, AgentInputError
 from app.analytics.cleaning import apply_cleaning, diagnose_dataset, preview_cleaning
 from app.analytics.exceptions import FileTooLargeError, UnsupportedFileError
 from app.analytics.loader import ALLOWED_EXTENSIONS, load_dataset
 from app.analytics.profiling import build_dataset_overview
+from app.analytics.report import MAX_CHAT_ENTRIES, generate_pdf_report
 from app.core.config import AnalyticsLimits
 from app.schemas.api import (
     ChartSpecSchema,
@@ -22,6 +24,7 @@ from app.schemas.api import (
     DataQualityResponse,
     DatasetOverviewSchema,
     HealthResponse,
+    ReportExportRequest,
     ToolSummaryItem,
     UploadResponse,
 )
@@ -38,6 +41,15 @@ def _sanitize_filename(raw_filename: str | None) -> str:
         return ""
     normalized = raw_filename.replace("\\", "/").strip()
     return PurePosixPath(normalized).name.strip()
+
+
+def _safe_report_stem(filename: str) -> str:
+    """Derive a strictly alphanumeric/_/- filename stem for Content-Disposition."""
+    raw_stem = PurePosixPath(filename).stem if filename else ""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_stem).strip("_-")
+    if not cleaned:
+        return "dataset"
+    return cleaned[:80]
 
 
 async def _read_bounded_upload(upload: UploadFile, max_bytes: int, max_mb: int) -> bytes:
@@ -347,4 +359,42 @@ async def reset_dataset_cleaning(
         overview=DatasetOverviewSchema(**restored.overview),
         quality=_build_quality_response(restored),
         message=msg,
+    )
+
+
+@router.post(
+    "/api/dataset/{session_id}/report/pdf",
+    tags=["reports"],
+    responses={
+        200: {
+            "content": {"application/pdf": {}},
+            "description": "Downloadable PDF analysis report.",
+        }
+    },
+)
+async def export_dataset_pdf_report(
+    session_id: str,
+    request: Request,
+    payload: ReportExportRequest = Body(default_factory=ReportExportRequest),
+) -> Response:
+    """Generate and return a downloadable PDF analysis report for the active session (FR-09)."""
+    session = _require_session(request, session_id)
+    if len(payload.messages) > MAX_CHAT_ENTRIES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "REPORT_TOO_MANY_MESSAGES",
+                "message": f"At most {MAX_CHAT_ENTRIES} chat messages may be included in a PDF report.",
+            },
+        )
+
+    pdf_bytes = generate_pdf_report(session, payload.messages)
+    safe_stem = _safe_report_stem(session.filename)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_stem}_report.pdf"',
+            "Cache-Control": "no-store",
+        },
     )
