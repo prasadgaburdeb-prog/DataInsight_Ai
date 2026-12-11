@@ -5,9 +5,12 @@ from __future__ import annotations
 import io
 from pathlib import PurePosixPath
 import re
+import tempfile
 
 import pandas as pd
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 from app.agents.data_agent import MAX_QUESTION_LENGTH, AgentInputError
 from app.analytics.cleaning import apply_cleaning, diagnose_dataset, preview_cleaning
@@ -15,7 +18,7 @@ from app.analytics.exceptions import FileTooLargeError, UnsupportedFileError
 from app.analytics.loader import ALLOWED_EXTENSIONS, load_dataset
 from app.analytics.profiling import build_dataset_overview
 from app.analytics.report import MAX_CHAT_ENTRIES, generate_pdf_report
-from app.core.config import AnalyticsLimits
+from app.core.config import AnalyticsLimits, SecurityConfig, get_gemini_config
 from app.schemas.api import (
     AdminUserItem,
     AdminUserListResponse,
@@ -34,6 +37,7 @@ from app.schemas.api import (
     DatasetOverviewSchema,
     HealthResponse,
     PurgeExpiredResponse,
+    ReadinessResponse,
     ReportExportRequest,
     SessionListResponse,
     SessionSummaryItem,
@@ -47,6 +51,7 @@ from app.services.auth import (
     AuthService,
     AuthUser,
 )
+from app.services.rate_limit import RateLimitExceededError, SlidingWindowRateLimiter
 from app.services.session_store import DatasetSession, InMemorySessionStore, PersistentSessionStore
 
 router = APIRouter()
@@ -101,6 +106,54 @@ def _get_limits(request: Request) -> AnalyticsLimits:
 
 def _get_auth_service(request: Request) -> AuthService | None:
     return getattr(request.app.state, "auth_service", None)
+
+
+def _get_client_ip(request: Request) -> str:
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _rate_limit_key(request: Request, user: AuthUser | None = None) -> str:
+    if user is not None:
+        return f"user:{user.id}"
+    return f"ip:{_get_client_ip(request)}"
+
+
+def _enforce_rate_limit(
+    request: Request,
+    *,
+    bucket: str,
+    key: str,
+    limit: int,
+    window_seconds: int,
+    user_id: int | None = None,
+    session_id: str | None = None,
+) -> None:
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
+    if security_cfg is None or not security_cfg.rate_limit_enabled or limiter is None:
+        return
+
+    retry_after = limiter.check_and_record(
+        bucket=bucket,
+        key=key,
+        limit=limit,
+        window_seconds=window_seconds,
+    )
+    if retry_after is not None:
+        _log_audit(
+            request,
+            "rate_limit_exceeded",
+            user_id=user_id,
+            session_id=session_id,
+            status_label="denied",
+            detail=f"Rate limit exceeded on bucket '{bucket}' (retry after {retry_after}s).",
+        )
+        raise RateLimitExceededError(
+            f"Rate limit exceeded. Please retry after {retry_after} seconds.",
+            retry_after_seconds=retry_after,
+        )
 
 
 def _extract_bearer_token(request: Request) -> str | None:
@@ -225,6 +278,60 @@ async def health_check() -> HealthResponse:
     return HealthResponse(status="ok")
 
 
+@router.get(
+    "/health/ready",
+    response_model=ReadinessResponse,
+    tags=["health"],
+    responses={503: {"model": ReadinessResponse, "description": "Service dependencies unavailable."}},
+)
+async def readiness_check(request: Request) -> JSONResponse:
+    """Deep readiness probe checking DB connectivity, storage writability, and Gemini config."""
+    checks: dict[str, object] = {}
+    healthy = True
+
+    db_engine = getattr(request.app.state, "db_engine", None)
+    if db_engine is not None:
+        try:
+            with db_engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            checks["database"] = "ok"
+        except Exception:
+            checks["database"] = "error"
+            healthy = False
+    else:
+        checks["database"] = "not_configured"
+
+    store = getattr(request.app.state, "session_store", None)
+    if isinstance(store, PersistentSessionStore):
+        try:
+            storage_dir = store._storage_dir
+            storage_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=storage_dir, prefix=".ready_", delete=True) as probe:
+                probe.write(b"ok")
+                probe.flush()
+            checks["storage"] = "ok"
+        except Exception:
+            checks["storage"] = "error"
+            healthy = False
+    else:
+        checks["storage"] = "in_memory"
+
+    try:
+        get_gemini_config()
+        checks["gemini_configured"] = True
+    except ValueError:
+        checks["gemini_configured"] = False
+
+    payload = ReadinessResponse(
+        status="ok" if healthy else "degraded",
+        checks=checks,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE,
+        content=payload.model_dump(),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Authentication & Audit Logs (NFR-03, NFR-04, NFR-11)
 # ---------------------------------------------------------------------------
@@ -241,6 +348,15 @@ async def register_user(
     request: Request,
 ) -> AuthTokenResponse:
     """Register a local user account and return a Bearer token."""
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="auth",
+            key=f"ip:{_get_client_ip(request)}",
+            limit=security_cfg.rate_limit_auth_per_min,
+            window_seconds=60,
+        )
     auth_service = _get_auth_service(request)
     if auth_service is None:
         raise AuthenticationRequiredError("Authentication service is not configured.")
@@ -263,6 +379,15 @@ async def login_user(
     request: Request,
 ) -> AuthTokenResponse:
     """Authenticate an existing user and return a Bearer token."""
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="auth",
+            key=f"ip:{_get_client_ip(request)}",
+            limit=security_cfg.rate_limit_auth_per_min,
+            window_seconds=60,
+        )
     auth_service = _get_auth_service(request)
     if auth_service is None:
         raise AuthenticationRequiredError("Authentication service is not configured.")
@@ -415,6 +540,16 @@ async def upload_dataset(
 ) -> UploadResponse:
     """Validate and load a CSV or XLSX dataset, returning a session ID and overview."""
     user = _require_auth_user(request)
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="upload",
+            key=_rate_limit_key(request, user),
+            limit=security_cfg.rate_limit_upload_per_hour,
+            window_seconds=3600,
+            user_id=user.id if user is not None else None,
+        )
     limits = _get_limits(request)
     safe_filename = _sanitize_filename(file.filename)
 
@@ -518,6 +653,17 @@ async def chat_with_dataset(
 ) -> ChatResponse:
     """Answer a natural-language question grounded in deterministic tools for the session."""
     user = _require_auth_user(request)
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="chat",
+            key=_rate_limit_key(request, user),
+            limit=security_cfg.rate_limit_chat_per_min,
+            window_seconds=60,
+            user_id=user.id if user is not None else None,
+            session_id=payload.session_id.strip() or None,
+        )
     session_id = payload.session_id.strip()
     question = payload.question.strip()
 
@@ -753,6 +899,17 @@ async def export_dataset_pdf_report(
 ) -> Response:
     """Generate and return a downloadable PDF analysis report for the active session (FR-09)."""
     user = _require_auth_user(request)
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="export",
+            key=_rate_limit_key(request, user),
+            limit=security_cfg.rate_limit_export_per_min,
+            window_seconds=60,
+            user_id=user.id if user is not None else None,
+            session_id=session_id,
+        )
     session = _require_session(request, session_id, user)
     if len(payload.messages) > MAX_CHAT_ENTRIES:
         raise HTTPException(
@@ -814,6 +971,17 @@ async def export_cleaned_dataset(
 ) -> Response:
     """Export the active dataset version as a downloadable CSV or XLSX file (SRS §11)."""
     user = _require_auth_user(request)
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None:
+        _enforce_rate_limit(
+            request,
+            bucket="export",
+            key=_rate_limit_key(request, user),
+            limit=security_cfg.rate_limit_export_per_min,
+            window_seconds=60,
+            user_id=user.id if user is not None else None,
+            session_id=session_id,
+        )
     session = _require_session(request, session_id, user)
 
     fmt = (export_format or "").strip().lower()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 from typing import Callable
@@ -28,12 +30,16 @@ from app.analytics.exceptions import (
 from app.api.routes import router
 from app.core.config import (
     AnalyticsLimits,
+    SecurityConfig,
     get_analytics_limits,
     get_cors_origins,
     get_persistence_config,
+    get_security_config,
 )
+from app.core.logging_config import install_log_redaction
 from app.services.auth import AuthError, AuthService
 from app.services.database import init_db
+from app.services.rate_limit import RateLimitExceededError, SlidingWindowRateLimiter
 from app.services.session_store import InMemorySessionStore, PersistentSessionStore
 
 logger = logging.getLogger(__name__)
@@ -57,12 +63,49 @@ def create_app(
     database_url: str | None = None,
     storage_dir: str | Path | None = None,
     admin_usernames: frozenset[str] | set[str] | list[str] | tuple[str, ...] | None = None,
+    security_config: SecurityConfig | None = None,
 ) -> FastAPI:
     """Build and configure the DataInsight AI FastAPI application."""
+    install_log_redaction()
+    resolved_security_config = security_config or get_security_config()
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI):
+        interval_seconds = max(1, resolved_security_config.retention_sweep_interval_minutes) * 60
+
+        async def _retention_sweeper() -> None:
+            while True:
+                try:
+                    await asyncio.sleep(interval_seconds)
+                    store = getattr(app_instance.state, "session_store", None)
+                    if store is not None and hasattr(store, "purge_expired_sessions"):
+                        purged = await asyncio.to_thread(store.purge_expired_sessions)
+                        if purged:
+                            logger.info(
+                                "Periodic retention sweep purged %d expired session(s).",
+                                purged,
+                            )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Periodic retention sweep failed.")
+
+        sweeper_task = asyncio.create_task(_retention_sweeper(), name="retention-sweeper")
+        app_instance.state.retention_sweeper_task = sweeper_task
+        try:
+            yield
+        finally:
+            sweeper_task.cancel()
+            try:
+                await sweeper_task
+            except asyncio.CancelledError:
+                pass
+
     application = FastAPI(
         title="DataInsight AI API",
         version="1.0.0",
         description="LLM-powered Data Analyst Agent backed by deterministic Pandas tools.",
+        lifespan=lifespan,
     )
 
     db_engine = None
@@ -95,10 +138,23 @@ def create_app(
     application.state.require_auth = require_auth
     application.state.analytics_limits = analytics_limits or get_analytics_limits()
     application.state.agent_factory = agent_factory or DataAnalysisAgent
+    application.state.security_config = resolved_security_config
+    application.state.rate_limiter = SlidingWindowRateLimiter()
 
     origins = cors_origins if cors_origins is not None else get_cors_origins()
     if "*" in origins:
         raise ValueError("Wildcard '*' CORS origin is not allowed.")
+
+    @application.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if resolved_security_config.enable_hsts:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        return response
 
     application.add_middleware(
         CORSMiddleware,
@@ -106,8 +162,18 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Accept", "Authorization"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "Retry-After"],
     )
+
+    @application.exception_handler(RateLimitExceededError)
+    async def handle_rate_limit_exceeded(
+        _request: Request, exc: RateLimitExceededError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={"error": {"code": exc.error_code, "message": exc.message}},
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        )
 
     @application.exception_handler(AuthError)
     async def handle_auth_error(_request: Request, exc: AuthError) -> JSONResponse:

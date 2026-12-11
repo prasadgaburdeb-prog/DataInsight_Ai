@@ -104,6 +104,7 @@ All dataset, session, cleaning, chat, PDF report, and audit-log endpoints requir
 | Method & Path | Input | Success Response |
 |---|---|---|
 | `GET /` | None | `{"status": "ok"}` |
+| `GET /health/ready` | None | Readiness status (`200` when DB & storage checks pass, `503` if degraded; includes boolean `gemini_configured` without exposing secrets) |
 | `POST /api/auth/register` | JSON `{"username", "password"}` (password min 8 chars) | `{"access_token", "token_type", "user"}` |
 | `POST /api/auth/login` | JSON `{"username", "password"}` | `{"access_token", "token_type", "user"}` |
 | `POST /api/auth/logout` | `Authorization: Bearer <token>` | Revokes active token |
@@ -211,4 +212,15 @@ npm run build
 - **Read-only datasets:** Original uploaded DataFrames are never mutated in place.
 - **Strict upload validation:** Extension allowlisting, content/archive checks, duplicate-header detection, streaming byte-size abort (`413`), and row/column limits are enforced server-side without trusting browser filenames or MIME types.
 - **Explicit CORS policy:** Wildcard `*` origins are rejected; only explicitly configured origins in `CORS_ORIGINS` are permitted.
-- **Production hardening:** When deploying publicly, terminate TLS/HTTPS at a reverse proxy, add rate limiting, and back `DATABASE_URL` / `STORAGE_DIR` with managed database and storage services.
+- **Production hardening:** See [Production Hardening & Deployment](#production-hardening--deployment) and [`docs/deployment/DEPLOYMENT.md`](docs/deployment/DEPLOYMENT.md) for HTTPS/TLS termination, rate limiting, security headers, log redaction, readiness checks, and backups.
+
+---
+
+## Production Hardening & Deployment
+
+- **Readiness probe (`GET /health/ready`):** Verifies database connectivity, `STORAGE_DIR` writability, and boolean `gemini_configured` status without exposing secrets (returns `200` when healthy, `503` when degraded).
+- **Rate limiting (`RATE_LIMIT_*`):** Configurable sliding-window rate limits (`RATE_LIMIT_ENABLED`, `RATE_LIMIT_AUTH_PER_MIN`, `RATE_LIMIT_UPLOAD_PER_HOUR`, `RATE_LIMIT_CHAT_PER_MIN`, `RATE_LIMIT_EXPORT_PER_MIN`) return HTTP `429` with `Retry-After` and record `rate_limit_exceeded` audit events.
+- **HTTP security headers & HSTS (`ENABLE_HSTS`):** Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`. Set `ENABLE_HSTS=true` behind HTTPS to emit `Strict-Transport-Security`.
+- **Log redaction:** Backend startup installs a log filter that redacts Bearer tokens, `AIza...` keys, passwords, `access_token`, and the configured `GEMINI_API_KEY` from application logs.
+- **Online SQLite backups (`backend/scripts/backup_db.py`):** Uses Python's `sqlite3.Connection.backup()` API to snapshot `backend/data/datainsight.db` into `backend/data/backups` with automatic `--keep` retention pruning.
+- **Containers, HTTPS template & runbook:** Use `backend/Dockerfile`, `frontend/Dockerfile`, `docs/deployment/nginx-https.conf.example`, and the full operations guide in [`docs/deployment/DEPLOYMENT.md`](docs/deployment/DEPLOYMENT.md).

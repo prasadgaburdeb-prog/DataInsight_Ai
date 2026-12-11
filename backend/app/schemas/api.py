@@ -11,6 +11,11 @@ class HealthResponse(BaseModel):
     status: str = "ok"
 
 
+class ReadinessResponse(BaseModel):
+    status: str
+    checks: dict[str, Any] = Field(default_factory=dict)
+
+
 class DatasetOverviewSchema(BaseModel):
     row_count: int
     column_count: int

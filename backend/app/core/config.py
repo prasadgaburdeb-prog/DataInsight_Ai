@@ -28,6 +28,18 @@ def _get_int_env(name: str, default: int, minimum: int = 1) -> int:
     return value
 
 
+def _get_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    lowered = raw.strip().lower()
+    if lowered in {"1", "true", "yes", "on"}:
+        return True
+    if lowered in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Environment variable {name} must be a boolean (true/false).")
+
+
 def _is_placeholder(value: str) -> bool:
     lowered = value.strip().lower()
     return not lowered or any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
@@ -174,4 +186,32 @@ def get_cors_origins() -> list[str]:
             "Wildcard '*' is not permitted in CORS_ORIGINS. Specify explicit origins."
         )
     return origins
+
+
+@dataclass(frozen=True)
+class SecurityConfig:
+    """Rate limiting, HTTP security header, and retention sweeper configuration."""
+
+    rate_limit_enabled: bool = True
+    rate_limit_auth_per_min: int = 10
+    rate_limit_upload_per_hour: int = 20
+    rate_limit_chat_per_min: int = 15
+    rate_limit_export_per_min: int = 10
+    enable_hsts: bool = False
+    retention_sweep_interval_minutes: int = 60
+
+
+def get_security_config() -> SecurityConfig:
+    """Build SecurityConfig from environment variables with safe defaults."""
+    return SecurityConfig(
+        rate_limit_enabled=_get_bool_env("RATE_LIMIT_ENABLED", True),
+        rate_limit_auth_per_min=_get_int_env("RATE_LIMIT_AUTH_PER_MIN", 10, minimum=1),
+        rate_limit_upload_per_hour=_get_int_env("RATE_LIMIT_UPLOAD_PER_HOUR", 20, minimum=1),
+        rate_limit_chat_per_min=_get_int_env("RATE_LIMIT_CHAT_PER_MIN", 15, minimum=1),
+        rate_limit_export_per_min=_get_int_env("RATE_LIMIT_EXPORT_PER_MIN", 10, minimum=1),
+        enable_hsts=_get_bool_env("ENABLE_HSTS", False),
+        retention_sweep_interval_minutes=_get_int_env(
+            "RETENTION_SWEEP_INTERVAL_MINUTES", 60, minimum=1
+        ),
+    )
 
