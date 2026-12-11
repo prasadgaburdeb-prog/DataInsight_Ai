@@ -254,6 +254,7 @@ def test_pdf_report_endpoint_empty_messages_and_safe_filename() -> None:
     app = create_app(
         session_store=InMemorySessionStore(),
         cors_origins=["http://localhost:5173"],
+        require_auth=False,
     )
     client = TestClient(app)
     session_id = _upload_sample_csv(client, filename="sales report (Q1 2026)!.csv")
@@ -276,7 +277,7 @@ def test_pdf_report_endpoint_empty_messages_and_safe_filename() -> None:
 
 
 def test_pdf_report_endpoint_populated_messages_and_chart_titles() -> None:
-    app = create_app(session_store=InMemorySessionStore())
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
     session_id = _upload_sample_csv(client, filename="clean_data.csv")
 
@@ -309,7 +310,7 @@ def test_pdf_report_endpoint_populated_messages_and_chart_titles() -> None:
 
 
 def test_pdf_report_endpoint_unknown_session_returns_404() -> None:
-    app = create_app(session_store=InMemorySessionStore())
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     resp = client.post(
@@ -322,7 +323,7 @@ def test_pdf_report_endpoint_unknown_session_returns_404() -> None:
 
 
 def test_pdf_report_endpoint_too_many_messages_returns_400() -> None:
-    app = create_app(session_store=InMemorySessionStore())
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
     session_id = _upload_sample_csv(client, filename="limits.csv")
 
@@ -343,7 +344,7 @@ def test_pdf_report_endpoint_does_not_leak_secrets(monkeypatch) -> None:
     secret_val = "AIzaSySuperSecretKeyDoNotLeak12345"
     monkeypatch.setenv("GEMINI_API_KEY", secret_val)
 
-    app = create_app(session_store=InMemorySessionStore())
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
     session_id = _upload_sample_csv(client, filename="no_secrets.csv")
 

@@ -20,6 +20,7 @@ from app.agents.data_agent import (
 )
 from app.core.config import AnalyticsLimits, GeminiConfig
 from app.main import create_app
+from app.services.session_store import InMemorySessionStore
 
 
 def _make_xlsx_bytes(rows: list[list[object]]) -> bytes:
@@ -68,7 +69,7 @@ def _text_turn(text: str) -> SimpleNamespace:
 
 
 def test_health_endpoint() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     resp = client.get("/")
@@ -77,7 +78,7 @@ def test_health_endpoint() -> None:
 
 
 def test_upload_valid_csv_and_fetch_dataset_profile() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     csv_bytes = b"region,revenue\nNorth,100\nSouth,200\nNorth,100\n"
@@ -101,7 +102,7 @@ def test_upload_valid_csv_and_fetch_dataset_profile() -> None:
 
 
 def test_upload_valid_xlsx() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     xlsx_bytes = _make_xlsx_bytes([["region", "revenue"], ["North", 10], ["South", 20]])
@@ -118,7 +119,7 @@ def test_upload_valid_xlsx() -> None:
 
 def test_upload_error_codes_400_and_413() -> None:
     limits = AnalyticsLimits(max_upload_size_mb=1, max_rows=5, max_columns=3)
-    app = create_app(analytics_limits=limits)
+    app = create_app(analytics_limits=limits, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     # TC-03: Unsupported extension -> 400
@@ -156,7 +157,7 @@ def test_upload_error_codes_400_and_413() -> None:
 
 
 def test_unknown_session_returns_404_without_disclosing_details() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     resp_get = client.get("/api/dataset/nonexistent-session-id")
@@ -178,7 +179,7 @@ def test_chat_success_grounded_tool_flow() -> None:
             _text_turn("The average revenue is 150.0 across 2 rows."),
         ]
     )
-    app = create_app(agent_factory=lambda: agent)
+    app = create_app(agent_factory=lambda: agent, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     up = client.post(
@@ -206,7 +207,7 @@ def test_chat_success_grounded_tool_flow() -> None:
 
 
 def test_chat_validation_errors_return_400() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     up = client.post(
@@ -253,7 +254,7 @@ def test_chat_gemini_failures_return_controlled_errors_and_backend_stays_up(
     def _failing_factory() -> Any:
         raise exc_factory()
 
-    app = create_app(agent_factory=_failing_factory)
+    app = create_app(agent_factory=_failing_factory, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     up = client.post(
@@ -277,7 +278,7 @@ def test_unexpected_exception_returns_generic_500_without_leaking_internals() ->
     def _crashing_factory() -> Any:
         raise RuntimeError("C:\\secret\\internal\\path API_SECRET_SHOULD_NEVER_LEAK")
 
-    app = create_app(agent_factory=_crashing_factory)
+    app = create_app(agent_factory=_crashing_factory, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app, raise_server_exceptions=False)
 
     up = client.post(
@@ -299,9 +300,9 @@ def test_unexpected_exception_returns_generic_500_without_leaking_internals() ->
 
 def test_cors_explicit_origins_and_wildcard_rejection() -> None:
     with pytest.raises(ValueError, match="Wildcard"):
-        create_app(cors_origins=["*"])
+        create_app(cors_origins=["*"], session_store=InMemorySessionStore(), require_auth=False)
 
-    app = create_app(cors_origins=["http://localhost:5173"])
+    app = create_app(cors_origins=["http://localhost:5173"], session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     allowed = client.options(
@@ -330,7 +331,7 @@ def test_chat_returns_validated_plotly_charts_when_tool_invoked() -> None:
             _text_turn("Rendered a bar chart of total revenue by region."),
         ]
     )
-    app = create_app(agent_factory=lambda: agent)
+    app = create_app(agent_factory=lambda: agent, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     up = client.post(

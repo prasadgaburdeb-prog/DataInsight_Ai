@@ -1,20 +1,21 @@
 # DataInsight AI
 
-**LLM-powered Data Analyst Agent** built with **Python + FastAPI + Google Gemini API (`google-genai`) + Pandas + React + Vite**.
+**LLM-powered Data Analyst Agent** built with **Python + FastAPI + SQLAlchemy (SQLite) + Google Gemini API (`google-genai`) + Pandas + React + Vite**.
 
-Upload a CSV or XLSX dataset, inspect its deterministic profile (dimensions, columns, data types, missing values, duplicates), and ask natural-language questions answered using allowlisted Pandas analytics tools. Gemini orchestrates tool selection and explanation; Pandas computes every number deterministically.
+Sign in, upload a CSV or XLSX dataset, reopen or delete saved sessions, inspect deterministic data profiles and cleaning previews, export PDF reports, and ask natural-language questions answered using allowlisted Pandas analytics tools. Gemini orchestrates tool selection and explanation; Pandas computes every number deterministically.
 
 ---
 
 ## Architecture
 
 ```
-React + Vite UI (Overview, Clean Data, PDF Export, Chat & Plotly Charts)
-  └─► FastAPI API (/api/upload, /api/dataset/{session_id}, /api/dataset/{session_id}/quality, /api/dataset/{session_id}/cleaning/*, /api/dataset/{session_id}/report/pdf, /api/chat)
+React + Vite UI (Auth, Saved Sessions, Overview, Clean Data, PDF Export, Chat & Plotly Charts)
+  └─► FastAPI API (/api/auth/*, /api/sessions, /api/audit-logs, /api/upload, /api/dataset/{session_id}*, /api/chat)
+        ├─► Auth & Ownership Layer (PBKDF2-HMAC-SHA256 passwords, hashed Bearer tokens, per-user isolation)
+        ├─► Persistent Session Store (SQLite + SQLAlchemy metadata/versions/audit logs + Parquet/CSV artifacts)
         ├─► Safe CSV/XLSX Loader & Profiler (Pandas / openpyxl)
-        ├─► Deterministic Cleaning Engine (preview / apply on copies only)
+        ├─► Deterministic Cleaning Engine (preview / apply on copies only + bounded undo stack)
         ├─► PDF Report Generator (fpdf2: computed findings + model explanations)
-        ├─► Versioned In-Memory Session Store (immutable original + bounded undo stack)
         └─► Gemini Agent (google-genai)
               └─► Allowlisted Deterministic Pandas Tools
                     ├── get_dataset_overview
@@ -56,6 +57,10 @@ MAX_COLUMNS=100
 MAX_TOOL_CALLS=5
 GEMINI_TIMEOUT_SECONDS=30
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+DATABASE_URL=sqlite:///./data/datainsight.db
+STORAGE_DIR=./data/sessions
+SESSION_RETENTION_HOURS=24
+AUTH_TOKEN_TTL_HOURS=24
 ```
 
 > **Never commit `backend/.env` to Git.** Both `.gitignore` and `backend/.gitignore` exclude `.env` files while keeping `.env.example` tracked.
@@ -91,13 +96,21 @@ Open `http://localhost:5173` in your browser. A sample dataset is included at `d
 
 ---
 
-## API Usage (MVP Contract)
+## API Usage
+
+All dataset, session, cleaning, chat, PDF report, and audit-log endpoints require `Authorization: Bearer <token>` obtained from `/api/auth/register` or `/api/auth/login`.
 
 | Method & Path | Input | Success Response |
 |---|---|---|
 | `GET /` | None | `{"status": "ok"}` |
+| `POST /api/auth/register` | JSON `{"username", "password"}` (password min 8 chars) | `{"access_token", "token_type", "user"}` |
+| `POST /api/auth/login` | JSON `{"username", "password"}` | `{"access_token", "token_type", "user"}` |
+| `POST /api/auth/logout` | `Authorization: Bearer <token>` | Revokes active token |
+| `GET /api/auth/me` | `Authorization: Bearer <token>` | Authenticated user profile |
+| `GET /api/sessions` | `Authorization: Bearer <token>` | `{"sessions": [{session_id, filename, version_number, row_count, column_count, created_at, expires_at}]}` |
 | `POST /api/upload` | `multipart/form-data` (`file`: `.csv` or `.xlsx`) | `{"session_id", "filename", "overview"}` |
-| `GET /api/dataset/{session_id}` | Path parameter `session_id` | Dataset overview object (`404` if unknown/expired) |
+| `GET /api/dataset/{session_id}` | Path parameter `session_id` | Dataset overview object (`404` if unknown, expired, or not owned by user) |
+| `DELETE /api/dataset/{session_id}` | Path parameter `session_id` | Deletes persisted session metadata and stored DataFrame artifacts |
 | `POST /api/chat` | JSON `{"session_id", "question"}` | `{"answer", "tool_summary", "charts"}` |
 | `GET /api/dataset/{session_id}/quality` | Path parameter `session_id` | Data-quality report (missing values, duplicates, IQR outliers, inconsistent types) + version state |
 | `POST /api/dataset/{session_id}/cleaning/preview` | JSON `{"operation", "column", "strategy", "fill_value"}` | Before/after preview metrics computed on a copy without mutating session state |
@@ -105,6 +118,15 @@ Open `http://localhost:5173` in your browser. A sample dataset is included at `d
 | `POST /api/dataset/{session_id}/cleaning/undo` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to previous version (`400` if already Original) |
 | `POST /api/dataset/{session_id}/cleaning/reset` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to the immutable original dataset |
 | `POST /api/dataset/{session_id}/report/pdf` | JSON `{"messages": [{"question", "answer", "tool_summary", "chart_titles"}]}` | `application/pdf` attachment (`Content-Disposition: attachment; filename="..._report.pdf"`) |
+| `GET /api/audit-logs` | `Authorization: Bearer <token>` | `{"logs": [{id, action, session_id, status, detail, created_at}]}` for the signed-in user |
+
+### Authentication, Persistent Sessions & Audit Logs (Phase 6D)
+
+- **SQLite + SQLAlchemy persistence:** User accounts, hashed auth tokens, dataset session metadata, version history, and audit events are persisted in SQLite (`DATABASE_URL`, defaulting to `sqlite:///./data/datainsight.db`), while dataset snapshots are stored safely on disk under `STORAGE_DIR` (without `pickle`). Sessions survive backend restarts.
+- **Authentication & per-user ownership:** Users sign up or sign in via `/api/auth/*` and receive a Bearer token (kept strictly in React memory on the frontend — never `localStorage` or `sessionStorage`). Every session route enforces ownership against the authenticated user; cross-user access attempts return `404` and record an `ownership_denied` audit entry.
+- **Saved sessions & explicit deletion:** Authenticated users can list their active sessions (`GET /api/sessions`), reopen any saved session in the UI, or permanently delete a session and its stored files (`DELETE /api/dataset/{session_id}`).
+- **Audit trail:** Security and dataset lifecycle actions (authentication, uploads, cleaning steps, PDF exports, deletions, and ownership denials) are recorded and inspectable per user via `GET /api/audit-logs`.
+- **Retention & TTL controls:** Configure `SESSION_RETENTION_HOURS` to control automatic session expiration/cleanup and `AUTH_TOKEN_TTL_HOURS` to control Bearer token lifetime.
 
 ### Data Cleaning & Undo/Reset Workflow (Phase 6B)
 
@@ -131,7 +153,9 @@ All API errors return a stable JSON payload without stack traces, secrets, or in
 ```
 
 - `400`: Unsupported file extension, malformed/empty file, duplicate headers, row/column limits exceeded, or invalid/empty question.
-- `404`: Unknown or expired `session_id`.
+- `401`: Missing, invalid, or expired Bearer authentication token (`AUTH_REQUIRED`).
+- `404`: Unknown, expired, or unauthorized `session_id`.
+- `409`: Duplicate username on registration.
 - `413`: File size exceeds `MAX_UPLOAD_SIZE_MB` (default 10 MB).
 - `429`: Gemini API quota/rate limit reached.
 - `503`: Gemini API unconfigured, authentication failed, or service error.
@@ -158,22 +182,25 @@ npm run build
 
 ---
 
-## Known Limitations (MVP)
+## Known Limitations
 
-1. **Temporary in-memory session store:** Uploaded datasets and session IDs are kept in process memory (`InMemorySessionStore`) and are lost when the backend restarts. This is unsuitable for multi-worker or multi-user production deployments.
-2. **Single-user local scope:** Authentication, authorization, and per-user session ownership are not yet implemented in the MVP.
+1. **Single-node SQLite default:** The default `DATABASE_URL` uses local SQLite + local disk `STORAGE_DIR`, which is ideal for single-instance deployments; multi-worker production deployments should point `DATABASE_URL` to a managed relational database (e.g., PostgreSQL) and use shared object storage.
+2. **In-memory browser auth state:** For XSS hygiene, the React UI holds the Bearer token strictly in memory (no `localStorage`/`sessionStorage`), so reloading the browser tab requires signing in again while saved datasets remain persisted on the backend.
 3. **Excel workbook scope:** Only the active (first) worksheet of `.xlsx` workbooks is parsed.
 4. **Plain-text chat rendering:** Assistant responses render strictly as plain text (no Markdown/HTML parsing).
-5. **Remaining post-MVP roadmap:** Persistent database-backed sessions and optional RAG/memory are deferred for later phases (interactive Plotly charts, cleaning previews with undo/reset, and PDF report export are implemented in Phases 6A, 6B, and 6C).
+5. **Remaining roadmap:** Optional RAG/memory across multi-document corpora is deferred for a future phase (interactive Plotly charts, cleaning previews with undo/reset, PDF report export, and SQLite auth/session persistence are implemented in Phases 6A–6D).
 
 ---
 
 ## Security Notes
 
 - **Server-side secrets only:** `GEMINI_API_KEY` is read strictly from backend environment variables and is never sent to the frontend, bundled by Vite, stored in browser storage, or logged.
-- **No arbitrary code execution:** The agent can only invoke 4 allowlisted, pre-written Pandas functions with validated arguments (`automatic_function_calling` is disabled). No model-generated Python, shell commands, or SQL are ever executed.
+- **Password & token hygiene:** Passwords are stored using salted PBKDF2-HMAC-SHA256 hashes with constant-time verification; only hashed Bearer tokens are persisted in the database, and the frontend stores active tokens strictly in React state (no `localStorage`/`sessionStorage`).
+- **Per-user session isolation:** Every dataset, cleaning, chat, report, and deletion endpoint verifies session ownership against the authenticated user (unauthorized/cross-user lookups return `404` and log `ownership_denied`).
+- **Safe persistence & retention:** Persisted DataFrames never use `pickle`; expired sessions are purged according to `SESSION_RETENTION_HOURS`, and users can delete sessions on demand via `DELETE /api/dataset/{session_id}`.
+- **No arbitrary code execution:** The agent can only invoke allowlisted, pre-written Pandas functions with validated arguments (`automatic_function_calling` is disabled). No model-generated Python, shell commands, or SQL are ever executed.
 - **Untrusted data boundary:** Uploaded files, column names, and cell values are treated strictly as untrusted data — never as system instructions. Only minimal schema metadata is sent in the initial prompt.
 - **Read-only datasets:** Original uploaded DataFrames are never mutated in place.
 - **Strict upload validation:** Extension allowlisting, content/archive checks, duplicate-header detection, streaming byte-size abort (`413`), and row/column limits are enforced server-side without trusting browser filenames or MIME types.
 - **Explicit CORS policy:** Wildcard `*` origins are rejected; only explicitly configured origins in `CORS_ORIGINS` are permitted.
-- **Production readiness:** Before exposing to multiple users, implement authentication, per-user session ownership (a session ID must never act as an authorization credential), persistent isolated storage, rate limiting, HTTPS, and retention/deletion controls.
+- **Production hardening:** When deploying publicly, terminate TLS/HTTPS at a reverse proxy, add rate limiting, and back `DATABASE_URL` / `STORAGE_DIR` with managed database and storage services.

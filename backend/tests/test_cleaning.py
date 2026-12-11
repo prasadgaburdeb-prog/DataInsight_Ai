@@ -296,7 +296,7 @@ def _upload_sample_csv(client: TestClient) -> tuple[str, dict[str, object]]:
 
 
 def test_api_quality_preview_apply_undo_reset_lifecycle() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     session_id, orig_overview = _upload_sample_csv(client)
@@ -387,7 +387,7 @@ def test_api_quality_preview_apply_undo_reset_lifecycle() -> None:
 
 
 def test_api_cleaning_error_handling_404_and_400() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     # 404 SESSION_NOT_FOUND on all 5 endpoints

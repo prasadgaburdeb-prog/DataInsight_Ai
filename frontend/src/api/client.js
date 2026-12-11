@@ -38,65 +38,12 @@ async function handleResponse(response) {
   return data;
 }
 
-export async function uploadDataset(file) {
-  const formData = new FormData();
-  formData.append('file', file);
-
-  let response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-  } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
+function buildHeaders(baseHeaders = {}, token = null) {
+  const headers = { ...baseHeaders };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
-  return handleResponse(response);
-}
-
-export async function fetchDatasetOverview(sessionId) {
-  let response;
-  try {
-    response = await fetch(
-      `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}`,
-      {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      }
-    );
-  } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
-  }
-  return handleResponse(response);
-}
-
-export async function sendChatQuestion(sessionId, question) {
-  let response;
-  try {
-    response = await fetch(`${API_BASE_URL}/api/chat`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        session_id: sessionId,
-        question,
-      }),
-    });
-  } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
-  }
-  return handleResponse(response);
+  return headers;
 }
 
 async function requestJson(url, options = {}) {
@@ -112,6 +59,104 @@ async function requestJson(url, options = {}) {
   return handleResponse(response);
 }
 
+export async function registerUser(username, password) {
+  return requestJson(`${API_BASE_URL}/api/auth/register`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function loginUser(username, password) {
+  return requestJson(`${API_BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function logoutUser(token) {
+  return requestJson(`${API_BASE_URL}/api/auth/logout`, {
+    method: 'POST',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
+export async function fetchCurrentUser(token) {
+  return requestJson(`${API_BASE_URL}/api/auth/me`, {
+    method: 'GET',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
+export async function listSessions(token) {
+  return requestJson(`${API_BASE_URL}/api/sessions`, {
+    method: 'GET',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
+export async function deleteSession(sessionId, token) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'DELETE',
+      headers: buildHeaders({ Accept: 'application/json' }, token),
+    }
+  );
+}
+
+export async function fetchAuditLogs(token) {
+  return requestJson(`${API_BASE_URL}/api/audit-logs`, {
+    method: 'GET',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
+export async function uploadDataset(file, token = null) {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  return requestJson(`${API_BASE_URL}/api/upload`, {
+    method: 'POST',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+    body: formData,
+  });
+}
+
+export async function fetchDatasetOverview(sessionId, token = null) {
+  return requestJson(
+    `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'GET',
+      headers: buildHeaders({ Accept: 'application/json' }, token),
+    }
+  );
+}
+
+export async function sendChatQuestion(sessionId, question, token = null) {
+  return requestJson(`${API_BASE_URL}/api/chat`, {
+    method: 'POST',
+    headers: buildHeaders(
+      {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      token
+    ),
+    body: JSON.stringify({
+      session_id: sessionId,
+      question,
+    }),
+  });
+}
+
 function buildCleaningBody(payload = {}) {
   return JSON.stringify({
     operation: payload.operation,
@@ -121,60 +166,66 @@ function buildCleaningBody(payload = {}) {
   });
 }
 
-export async function fetchDataQuality(sessionId) {
+export async function fetchDataQuality(sessionId, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/quality`,
     {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders({ Accept: 'application/json' }, token),
     }
   );
 }
 
-export async function previewCleaning(sessionId, payload) {
+export async function previewCleaning(sessionId, payload, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/preview`,
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: buildHeaders(
+        {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        token
+      ),
       body: buildCleaningBody(payload),
     }
   );
 }
 
-export async function applyCleaning(sessionId, payload) {
+export async function applyCleaning(sessionId, payload, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/apply`,
     {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: buildHeaders(
+        {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        token
+      ),
       body: buildCleaningBody(payload),
     }
   );
 }
 
-export async function undoCleaning(sessionId) {
+export async function undoCleaning(sessionId, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/undo`,
     {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders({ Accept: 'application/json' }, token),
     }
   );
 }
 
-export async function resetDatasetToOriginal(sessionId) {
+export async function resetDatasetToOriginal(sessionId, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/cleaning/reset`,
     {
       method: 'POST',
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders({ Accept: 'application/json' }, token),
     }
   );
 }
@@ -190,17 +241,20 @@ function extractFilenameFromDisposition(headerValue, fallback = 'datainsight_rep
   return sanitized || fallback;
 }
 
-export async function exportPdfReport(sessionId, messages = []) {
+export async function exportPdfReport(sessionId, messages = [], token = null) {
   let response;
   try {
     response = await fetch(
       `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/report/pdf`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/pdf, application/json',
-        },
+        headers: buildHeaders(
+          {
+            'Content-Type': 'application/json',
+            Accept: 'application/pdf, application/json',
+          },
+          token
+        ),
         body: JSON.stringify({ messages }),
       }
     );

@@ -1,8 +1,9 @@
-"""FastAPI application entry point with explicit CORS and controlled error handling."""
+"""FastAPI application entry point with explicit CORS, auth, persistence, and controlled errors."""
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -25,8 +26,15 @@ from app.analytics.exceptions import (
     FileTooLargeError,
 )
 from app.api.routes import router
-from app.core.config import AnalyticsLimits, get_analytics_limits, get_cors_origins
-from app.services.session_store import InMemorySessionStore
+from app.core.config import (
+    AnalyticsLimits,
+    get_analytics_limits,
+    get_cors_origins,
+    get_persistence_config,
+)
+from app.services.auth import AuthError, AuthService
+from app.services.database import init_db
+from app.services.session_store import InMemorySessionStore, PersistentSessionStore
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +49,13 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
 
 def create_app(
     *,
-    session_store: InMemorySessionStore | None = None,
+    session_store: InMemorySessionStore | PersistentSessionStore | None = None,
     analytics_limits: AnalyticsLimits | None = None,
     agent_factory: Callable[[], DataAnalysisAgent] | None = None,
     cors_origins: list[str] | None = None,
+    require_auth: bool = True,
+    database_url: str | None = None,
+    storage_dir: str | Path | None = None,
 ) -> FastAPI:
     """Build and configure the DataInsight AI FastAPI application."""
     application = FastAPI(
@@ -53,7 +64,32 @@ def create_app(
         description="LLM-powered Data Analyst Agent backed by deterministic Pandas tools.",
     )
 
-    application.state.session_store = session_store or InMemorySessionStore()
+    db_engine = None
+    auth_service: AuthService | None = None
+
+    if session_store is None or require_auth or database_url is not None:
+        persistence_cfg = get_persistence_config(
+            database_url=database_url,
+            storage_dir=storage_dir,
+        )
+        db_engine, db_session_factory = init_db(persistence_cfg.database_url)
+        auth_service = AuthService(
+            session_factory=db_session_factory,
+            token_ttl_hours=persistence_cfg.auth_token_ttl_hours,
+        )
+        if session_store is None:
+            persistent_store = PersistentSessionStore(
+                session_factory=db_session_factory,
+                storage_dir=persistence_cfg.storage_dir,
+                retention_hours=persistence_cfg.session_retention_hours,
+            )
+            persistent_store.purge_expired_sessions()
+            session_store = persistent_store
+
+    application.state.session_store = session_store
+    application.state.auth_service = auth_service
+    application.state.db_engine = db_engine
+    application.state.require_auth = require_auth
     application.state.analytics_limits = analytics_limits or get_analytics_limits()
     application.state.agent_factory = agent_factory or DataAnalysisAgent
 
@@ -65,10 +101,14 @@ def create_app(
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept", "Authorization"],
         expose_headers=["Content-Disposition"],
     )
+
+    @application.exception_handler(AuthError)
+    async def handle_auth_error(_request: Request, exc: AuthError) -> JSONResponse:
+        return _error_response(exc.status_code, exc.error_code, exc.message)
 
     @application.exception_handler(FileTooLargeError)
     async def handle_file_too_large(_request: Request, exc: FileTooLargeError) -> JSONResponse:

@@ -125,7 +125,7 @@ def _agent_for_tool(tool_name: str, args: dict[str, Any]) -> tuple[DataAnalysisA
 
 
 def test_tc01_and_tc02_upload_csv_and_xlsx_match_independent_counts() -> None:
-    app = create_app()
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
 
     # TC-01: Valid CSV
@@ -161,7 +161,11 @@ def test_tc01_and_tc02_upload_csv_and_xlsx_match_independent_counts() -> None:
 
 
 def test_tc03_and_tc04_unsupported_and_oversized_files() -> None:
-    app = create_app(analytics_limits=AnalyticsLimits(max_upload_size_mb=10))
+    app = create_app(
+        analytics_limits=AnalyticsLimits(max_upload_size_mb=10),
+        session_store=InMemorySessionStore(),
+        require_auth=False,
+    )
     client = TestClient(app)
 
     # TC-03: Unsupported extension -> 400
@@ -185,7 +189,7 @@ def test_tc03_and_tc04_unsupported_and_oversized_files() -> None:
 def test_tc05_to_tc09_end_to_end_grounded_questions() -> None:
     # TC-05: Row count
     agent_ov, models_ov = _agent_for_tool("get_dataset_overview", {})
-    app = create_app(agent_factory=lambda: agent_ov)
+    app = create_app(agent_factory=lambda: agent_ov, session_store=InMemorySessionStore(), require_auth=False)
     client = TestClient(app)
     sid = client.post(
         "/api/upload",
@@ -246,7 +250,7 @@ def test_tc05_to_tc09_end_to_end_grounded_questions() -> None:
 
 def test_tc10_tc11_tc12_validation_expired_session_and_model_failures() -> None:
     store = InMemorySessionStore()
-    app = create_app(session_store=store)
+    app = create_app(session_store=store, require_auth=False)
     client = TestClient(app)
 
     sid = client.post(

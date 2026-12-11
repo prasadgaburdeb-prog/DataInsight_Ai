@@ -32,6 +32,8 @@ function formatNumber(val) {
 
 export default function CleaningPanel({
   sessionId,
+  authToken,
+  onAuthExpired,
   filename,
   overview,
   onOverviewChange,
@@ -67,13 +69,18 @@ export default function CleaningPanel({
       setIsLoadingQuality(true);
       setError('');
       try {
-        const data = await fetchDataQuality(sessionId);
+        const data = await fetchDataQuality(sessionId, authToken);
         if (!cancelled) {
           setQuality(data);
         }
       } catch (err) {
         if (!cancelled) {
-          if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+          if (
+            err instanceof ApiError &&
+            (err.status === 401 || err.code === 'AUTH_REQUIRED')
+          ) {
+            onAuthExpired?.(err.message);
+          } else if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
             setError(
               'Your dataset session expired. Please click "New Dataset" in Overview and upload your file again.'
             );
@@ -96,7 +103,7 @@ export default function CleaningPanel({
     return () => {
       cancelled = true;
     };
-  }, [sessionId]);
+  }, [sessionId, authToken]);
 
   const handleOperationChange = (nextOp) => {
     setOperation(nextOp);
@@ -177,7 +184,12 @@ export default function CleaningPanel({
   };
 
   const handleError = (err, fallbackMessage) => {
-    if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+    if (
+      err instanceof ApiError &&
+      (err.status === 401 || err.code === 'AUTH_REQUIRED')
+    ) {
+      onAuthExpired?.(err.message);
+    } else if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
       setError(
         'Your dataset session expired. Please click "New Dataset" in Overview and upload your file again.'
       );
@@ -196,7 +208,7 @@ export default function CleaningPanel({
     setStatusMessage('');
 
     try {
-      const result = await previewCleaning(sessionId, buildPayload());
+      const result = await previewCleaning(sessionId, buildPayload(), authToken);
       setPreview(result);
     } catch (err) {
       setPreview(null);
@@ -216,7 +228,7 @@ export default function CleaningPanel({
     setStatusMessage('');
 
     try {
-      const result = await applyCleaning(sessionId, buildPayload());
+      const result = await applyCleaning(sessionId, buildPayload(), authToken);
       setQuality(result.quality);
       if (result.overview && onOverviewChange) {
         onOverviewChange(result.overview);
@@ -240,7 +252,7 @@ export default function CleaningPanel({
     setStatusMessage('');
 
     try {
-      const result = await undoCleaning(sessionId);
+      const result = await undoCleaning(sessionId, authToken);
       setQuality(result.quality);
       if (result.overview && onOverviewChange) {
         onOverviewChange(result.overview);
@@ -264,7 +276,7 @@ export default function CleaningPanel({
     setStatusMessage('');
 
     try {
-      const result = await resetDatasetToOriginal(sessionId);
+      const result = await resetDatasetToOriginal(sessionId, authToken);
       setQuality(result.quality);
       if (result.overview && onOverviewChange) {
         onOverviewChange(result.overview);

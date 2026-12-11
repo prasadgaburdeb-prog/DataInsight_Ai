@@ -129,3 +129,50 @@ class ReportChatEntry(BaseModel):
 
 class ReportExportRequest(BaseModel):
     messages: list[ReportChatEntry] = Field(default_factory=list)
+
+
+class AuthCredentialsRequest(BaseModel):
+    username: str
+    password: str
+
+
+class AuthUserSchema(BaseModel):
+    id: int
+    username: str
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: AuthUserSchema
+
+
+class StatusResponse(BaseModel):
+    status: str
+
+
+class SessionSummaryItem(BaseModel):
+    session_id: str
+    filename: str
+    version_number: int
+    row_count: int
+    column_count: int
+    created_at: str
+    expires_at: str | None = None
+
+
+class SessionListResponse(BaseModel):
+    sessions: list[SessionSummaryItem] = Field(default_factory=list)
+
+
+class AuditLogItem(BaseModel):
+    id: int
+    action: str
+    session_id: str | None = None
+    status: str
+    detail: str | None = None
+    created_at: str
+
+
+class AuditLogListResponse(BaseModel):
+    logs: list[AuditLogItem] = Field(default_factory=list)

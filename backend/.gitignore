@@ -10,3 +10,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.log
+
+# Local database & session storage
+data/
+*.db
+*.sqlite*

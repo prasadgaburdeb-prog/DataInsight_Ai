@@ -97,6 +97,58 @@ def get_gemini_config() -> GeminiConfig:
     )
 
 
+@dataclass(frozen=True)
+class PersistenceConfig:
+    """SQLite database, disk storage, retention, and auth token configuration."""
+
+    database_url: str
+    storage_dir: Path
+    session_retention_hours: int = 24
+    auth_token_ttl_hours: int = 24
+
+
+def _resolve_backend_path(raw_path: str) -> Path:
+    path = Path(raw_path)
+    if path.is_absolute():
+        return path
+    return (_BACKEND_DIR / path).resolve()
+
+
+def normalize_database_url(raw_url: str) -> str:
+    """Resolve relative SQLite file paths against backend/ for CWD-independent execution."""
+    url = raw_url.strip()
+    if not url:
+        url = "sqlite:///./data/datainsight.db"
+    if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
+        file_part = url[len("sqlite:///") :]
+        if file_part.startswith("./") or file_part.startswith("../") or (
+            not Path(file_part).is_absolute() and not file_part.startswith("/")
+        ):
+            resolved = _resolve_backend_path(file_part)
+            return f"sqlite:///{resolved.as_posix()}"
+    return url
+
+
+def get_persistence_config(
+    *,
+    database_url: str | None = None,
+    storage_dir: str | Path | None = None,
+) -> PersistenceConfig:
+    """Build PersistenceConfig from environment variables with safe defaults."""
+    raw_db = database_url if database_url is not None else os.getenv("DATABASE_URL", "sqlite:///./data/datainsight.db")
+    raw_storage = (
+        str(storage_dir)
+        if storage_dir is not None
+        else os.getenv("STORAGE_DIR", "./data/sessions")
+    )
+    return PersistenceConfig(
+        database_url=normalize_database_url(raw_db),
+        storage_dir=_resolve_backend_path(raw_storage),
+        session_retention_hours=_get_int_env("SESSION_RETENTION_HOURS", 24, minimum=1),
+        auth_token_ttl_hours=_get_int_env("AUTH_TOKEN_TTL_HOURS", 24, minimum=1),
+    )
+
+
 def get_cors_origins() -> list[str]:
     """Return explicit CORS origins from CORS_ORIGINS (never wildcard '*')."""
     raw = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")

@@ -1,11 +1,11 @@
-"""FastAPI endpoints implementing the DataInsight AI MVP API contract."""
+"""FastAPI endpoints implementing the DataInsight AI API contract."""
 
 from __future__ import annotations
 
 from pathlib import PurePosixPath
 import re
 
-from fastapi import APIRouter, Body, File, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, File, HTTPException, Query, Request, Response, UploadFile, status
 
 from app.agents.data_agent import MAX_QUESTION_LENGTH, AgentInputError
 from app.analytics.cleaning import apply_cleaning, diagnose_dataset, preview_cleaning
@@ -15,6 +15,11 @@ from app.analytics.profiling import build_dataset_overview
 from app.analytics.report import MAX_CHAT_ENTRIES, generate_pdf_report
 from app.core.config import AnalyticsLimits
 from app.schemas.api import (
+    AuditLogItem,
+    AuditLogListResponse,
+    AuthCredentialsRequest,
+    AuthTokenResponse,
+    AuthUserSchema,
     ChartSpecSchema,
     ChatRequest,
     ChatResponse,
@@ -25,10 +30,18 @@ from app.schemas.api import (
     DatasetOverviewSchema,
     HealthResponse,
     ReportExportRequest,
+    SessionListResponse,
+    SessionSummaryItem,
+    StatusResponse,
     ToolSummaryItem,
     UploadResponse,
 )
-from app.services.session_store import DatasetSession, InMemorySessionStore
+from app.services.auth import (
+    AuthenticationRequiredError,
+    AuthService,
+    AuthUser,
+)
+from app.services.session_store import DatasetSession, InMemorySessionStore, PersistentSessionStore
 
 router = APIRouter()
 
@@ -72,7 +85,7 @@ async def _read_bounded_upload(upload: UploadFile, max_bytes: int, max_mb: int) 
     return b"".join(chunks)
 
 
-def _get_store(request: Request) -> InMemorySessionStore:
+def _get_store(request: Request) -> InMemorySessionStore | PersistentSessionStore:
     return request.app.state.session_store
 
 
@@ -80,9 +93,80 @@ def _get_limits(request: Request) -> AnalyticsLimits:
     return request.app.state.analytics_limits
 
 
-def _require_session(request: Request, session_id: str) -> DatasetSession:
-    session = _get_store(request).get_session(session_id)
+def _get_auth_service(request: Request) -> AuthService | None:
+    return getattr(request.app.state, "auth_service", None)
+
+
+def _extract_bearer_token(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization")
+    if not auth_header:
+        return None
+    parts = auth_header.strip().split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    token = parts[1].strip()
+    return token or None
+
+
+def _require_auth_user(request: Request, *, always_require: bool = False) -> AuthUser | None:
+    """Authenticate Bearer token. Returns AuthUser when required, or None when auth is disabled."""
+    require_auth: bool = getattr(request.app.state, "require_auth", True)
+    auth_service = _get_auth_service(request)
+
+    if not require_auth and not always_require:
+        return None
+
+    if auth_service is None:
+        raise AuthenticationRequiredError("Authentication service is not configured.")
+
+    raw_token = _extract_bearer_token(request)
+    if not raw_token:
+        raise AuthenticationRequiredError()
+
+    user = auth_service.authenticate_token(raw_token)
+    if user is None:
+        raise AuthenticationRequiredError("Invalid, expired, or revoked Bearer token.")
+    return user
+
+
+def _log_audit(
+    request: Request,
+    action: str,
+    *,
+    user_id: int | None = None,
+    session_id: str | None = None,
+    status_label: str = "ok",
+    detail: str | None = None,
+) -> None:
+    auth_service = _get_auth_service(request)
+    if auth_service is not None:
+        auth_service.log_audit(
+            action,
+            user_id=user_id,
+            session_id=session_id,
+            status=status_label,
+            detail=detail,
+        )
+
+
+def _require_session(
+    request: Request,
+    session_id: str,
+    user: AuthUser | None,
+) -> DatasetSession:
+    store = _get_store(request)
+    owner_id = user.id if user is not None else None
+    session = store.get_session(session_id, owner_id=owner_id)
     if session is None:
+        if owner_id is not None and store.session_exists(session_id):
+            _log_audit(
+                request,
+                "ownership_denied",
+                user_id=owner_id,
+                session_id=session_id,
+                status_label="denied",
+                detail="Attempted access to a dataset session owned by another user.",
+            )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={
@@ -107,10 +191,132 @@ def _build_quality_response(session: DatasetSession) -> DataQualityResponse:
     )
 
 
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+
 @router.get("/", response_model=HealthResponse, tags=["health"])
 async def health_check() -> HealthResponse:
     """Service health/status endpoint."""
     return HealthResponse(status="ok")
+
+
+# ---------------------------------------------------------------------------
+# Authentication & Audit Logs (NFR-03, NFR-04, NFR-11)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/api/auth/register",
+    response_model=AuthTokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["auth"],
+)
+async def register_user(
+    payload: AuthCredentialsRequest,
+    request: Request,
+) -> AuthTokenResponse:
+    """Register a local user account and return a Bearer token."""
+    auth_service = _get_auth_service(request)
+    if auth_service is None:
+        raise AuthenticationRequiredError("Authentication service is not configured.")
+    user, raw_token = auth_service.register(payload.username, payload.password)
+    return AuthTokenResponse(
+        access_token=raw_token,
+        token_type="bearer",
+        user=AuthUserSchema(id=user.id, username=user.username),
+    )
+
+
+@router.post(
+    "/api/auth/login",
+    response_model=AuthTokenResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["auth"],
+)
+async def login_user(
+    payload: AuthCredentialsRequest,
+    request: Request,
+) -> AuthTokenResponse:
+    """Authenticate an existing user and return a Bearer token."""
+    auth_service = _get_auth_service(request)
+    if auth_service is None:
+        raise AuthenticationRequiredError("Authentication service is not configured.")
+    user, raw_token = auth_service.login(payload.username, payload.password)
+    return AuthTokenResponse(
+        access_token=raw_token,
+        token_type="bearer",
+        user=AuthUserSchema(id=user.id, username=user.username),
+    )
+
+
+@router.post(
+    "/api/auth/logout",
+    response_model=StatusResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["auth"],
+)
+async def logout_user(request: Request) -> StatusResponse:
+    """Revoke the caller's active Bearer token."""
+    _require_auth_user(request, always_require=True)
+    raw_token = _extract_bearer_token(request)
+    auth_service = _get_auth_service(request)
+    if auth_service is not None and raw_token:
+        auth_service.logout(raw_token)
+    return StatusResponse(status="ok")
+
+
+@router.get(
+    "/api/auth/me",
+    response_model=AuthUserSchema,
+    status_code=status.HTTP_200_OK,
+    tags=["auth"],
+)
+async def get_current_user(request: Request) -> AuthUserSchema:
+    """Return the authenticated user's profile."""
+    user = _require_auth_user(request, always_require=True)
+    assert user is not None
+    return AuthUserSchema(id=user.id, username=user.username)
+
+
+@router.get(
+    "/api/sessions",
+    response_model=SessionListResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["datasets"],
+)
+async def list_user_sessions(request: Request) -> SessionListResponse:
+    """List non-expired dataset sessions belonging to the authenticated user."""
+    user = _require_auth_user(request)
+    owner_id = user.id if user is not None else None
+    items = _get_store(request).list_sessions(owner_id=owner_id)
+    return SessionListResponse(sessions=[SessionSummaryItem(**item) for item in items])
+
+
+@router.get(
+    "/api/audit-logs",
+    response_model=AuditLogListResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["auth"],
+)
+async def list_user_audit_logs(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> AuditLogListResponse:
+    """Return recent security and lifecycle audit logs for the authenticated user."""
+    user = _require_auth_user(request, always_require=True)
+    assert user is not None
+    auth_service = _get_auth_service(request)
+    if auth_service is None:
+        return AuditLogListResponse(logs=[])
+    logs = auth_service.list_audit_logs(user_id=user.id, limit=limit)
+    return AuditLogListResponse(logs=[AuditLogItem(**entry) for entry in logs])
+
+
+# ---------------------------------------------------------------------------
+# Dataset Upload, Profiling, Deletion & Chat
+# ---------------------------------------------------------------------------
 
 
 @router.post(
@@ -124,6 +330,7 @@ async def upload_dataset(
     file: UploadFile = File(...),
 ) -> UploadResponse:
     """Validate and load a CSV or XLSX dataset, returning a session ID and overview."""
+    user = _require_auth_user(request)
     limits = _get_limits(request)
     safe_filename = _sanitize_filename(file.filename)
 
@@ -143,10 +350,21 @@ async def upload_dataset(
 
     df = load_dataset(content=content, filename=safe_filename, limits=limits)
     overview = build_dataset_overview(df)
+    owner_id = user.id if user is not None else None
     session = _get_store(request).create_session(
         filename=safe_filename,
         df=df,
         overview=overview,
+        owner_id=owner_id,
+    )
+
+    _log_audit(
+        request,
+        "dataset_upload",
+        user_id=owner_id,
+        session_id=session.session_id,
+        status_label="ok",
+        detail=f"Uploaded dataset '{session.filename}' ({overview['row_count']} rows, {overview['column_count']} cols).",
     )
 
     return UploadResponse(
@@ -165,9 +383,28 @@ async def get_dataset_profile(
     session_id: str,
     request: Request,
 ) -> DatasetOverviewSchema:
-    """Return the dataset overview for an active session, or HTTP 404 if unknown/expired."""
-    session = _get_store(request).get_session(session_id)
-    if session is None:
+    """Return the dataset overview for an active session, or HTTP 404 if unknown/expired/not owned."""
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
+    return DatasetOverviewSchema(**session.overview)
+
+
+@router.delete(
+    "/api/dataset/{session_id}",
+    response_model=StatusResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["datasets"],
+)
+async def delete_dataset_session(
+    session_id: str,
+    request: Request,
+) -> StatusResponse:
+    """Delete a dataset session and its persisted files if owned by the caller."""
+    user = _require_auth_user(request)
+    _require_session(request, session_id, user)
+    owner_id = user.id if user is not None else None
+    deleted = _get_store(request).delete_session(session_id, owner_id=owner_id)
+    if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={
@@ -175,7 +412,15 @@ async def get_dataset_profile(
                 "message": "Dataset session not found or expired. Please upload a dataset.",
             },
         )
-    return DatasetOverviewSchema(**session.overview)
+    _log_audit(
+        request,
+        "dataset_delete",
+        user_id=owner_id,
+        session_id=session_id,
+        status_label="ok",
+        detail="Deleted dataset session and persisted files.",
+    )
+    return StatusResponse(status="deleted")
 
 
 @router.post(
@@ -188,6 +433,7 @@ async def chat_with_dataset(
     request: Request,
 ) -> ChatResponse:
     """Answer a natural-language question grounded in deterministic tools for the session."""
+    user = _require_auth_user(request)
     session_id = payload.session_id.strip()
     question = payload.question.strip()
 
@@ -200,15 +446,7 @@ async def chat_with_dataset(
             f"Question exceeds the maximum allowed length of {MAX_QUESTION_LENGTH} characters."
         )
 
-    session = _get_store(request).get_session(session_id)
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "SESSION_NOT_FOUND",
-                "message": "Dataset session not found or expired. Please upload a dataset.",
-            },
-        )
+    session = _require_session(request, session_id, user)
 
     agent = request.app.state.agent_factory()
     agent_result = agent.analyze(
@@ -217,11 +455,25 @@ async def chat_with_dataset(
         overview=session.overview,
     )
 
+    _log_audit(
+        request,
+        "dataset_chat",
+        user_id=user.id if user is not None else None,
+        session_id=session.session_id,
+        status_label="ok",
+        detail=f"Executed analysis chat ({len(agent_result.tool_summary)} tool call(s)).",
+    )
+
     return ChatResponse(
         answer=agent_result.answer,
         tool_summary=[ToolSummaryItem(**item) for item in agent_result.tool_summary],
         charts=[ChartSpecSchema(**chart) for chart in agent_result.charts],
     )
+
+
+# ---------------------------------------------------------------------------
+# Data Cleaning & Versioning (FR-08)
+# ---------------------------------------------------------------------------
 
 
 @router.get(
@@ -234,7 +486,8 @@ async def get_dataset_quality(
     request: Request,
 ) -> DataQualityResponse:
     """Run deterministic data-quality diagnostics on the active dataset version (FR-08)."""
-    session = _require_session(request, session_id)
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
     return _build_quality_response(session)
 
 
@@ -249,7 +502,8 @@ async def preview_dataset_cleaning(
     request: Request,
 ) -> CleaningPreviewResponse:
     """Preview a cleaning operation on a copy without mutating the session dataset."""
-    session = _require_session(request, session_id)
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
     summary = preview_cleaning(
         df=session.df,
         operation=payload.operation,
@@ -271,7 +525,8 @@ async def apply_dataset_cleaning(
     request: Request,
 ) -> CleaningStateResponse:
     """Apply an allowlisted cleaning operation, preserving the original dataset and undo stack."""
-    session = _require_session(request, session_id)
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
     cleaned_df, summary = apply_cleaning(
         df=session.df,
         operation=payload.operation,
@@ -280,11 +535,13 @@ async def apply_dataset_cleaning(
         fill_value=payload.fill_value,
     )
     new_overview = build_dataset_overview(cleaned_df)
+    owner_id = user.id if user is not None else None
     updated_session = _get_store(request).apply_transformation(
         session_id=session.session_id,
         new_df=cleaned_df,
         new_overview=new_overview,
         description=summary["description"],
+        owner_id=owner_id,
     )
     if updated_session is None:
         raise HTTPException(
@@ -294,6 +551,14 @@ async def apply_dataset_cleaning(
                 "message": "Dataset session not found or expired. Please upload a dataset.",
             },
         )
+    _log_audit(
+        request,
+        "dataset_clean_apply",
+        user_id=owner_id,
+        session_id=session.session_id,
+        status_label="ok",
+        detail=f"Applied {payload.operation} (v{updated_session.version_number}).",
+    )
     return CleaningStateResponse(
         overview=DatasetOverviewSchema(**updated_session.overview),
         quality=_build_quality_response(updated_session),
@@ -311,8 +576,10 @@ async def undo_dataset_cleaning(
     request: Request,
 ) -> CleaningStateResponse:
     """Revert the active dataset to the previous version in the undo stack."""
-    _require_session(request, session_id)
-    reverted = _get_store(request).undo_transformation(session_id)
+    user = _require_auth_user(request)
+    _require_session(request, session_id, user)
+    owner_id = user.id if user is not None else None
+    reverted = _get_store(request).undo_transformation(session_id, owner_id=owner_id)
     if reverted is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -321,6 +588,14 @@ async def undo_dataset_cleaning(
                 "message": "Dataset session not found or expired. Please upload a dataset.",
             },
         )
+    _log_audit(
+        request,
+        "dataset_clean_undo",
+        user_id=owner_id,
+        session_id=session_id,
+        status_label="ok",
+        detail=f"Reverted dataset to v{reverted.version_number}.",
+    )
     version_label = "Original" if reverted.version_number == 0 else f"v{reverted.version_number}"
     return CleaningStateResponse(
         overview=DatasetOverviewSchema(**reverted.overview),
@@ -339,9 +614,11 @@ async def reset_dataset_cleaning(
     request: Request,
 ) -> CleaningStateResponse:
     """Restore the active dataset to the untouched original uploaded version."""
-    current = _require_session(request, session_id)
+    user = _require_auth_user(request)
+    current = _require_session(request, session_id, user)
     was_modified = current.is_modified
-    restored = _get_store(request).reset_to_original(session_id)
+    owner_id = user.id if user is not None else None
+    restored = _get_store(request).reset_to_original(session_id, owner_id=owner_id)
     if restored is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -350,6 +627,14 @@ async def reset_dataset_cleaning(
                 "message": "Dataset session not found or expired. Please upload a dataset.",
             },
         )
+    _log_audit(
+        request,
+        "dataset_clean_reset",
+        user_id=owner_id,
+        session_id=session_id,
+        status_label="ok",
+        detail="Reset dataset to original version.",
+    )
     msg = (
         "Dataset reset to original version."
         if was_modified
@@ -360,6 +645,11 @@ async def reset_dataset_cleaning(
         quality=_build_quality_response(restored),
         message=msg,
     )
+
+
+# ---------------------------------------------------------------------------
+# PDF Report Export (FR-09)
+# ---------------------------------------------------------------------------
 
 
 @router.post(
@@ -378,7 +668,8 @@ async def export_dataset_pdf_report(
     payload: ReportExportRequest = Body(default_factory=ReportExportRequest),
 ) -> Response:
     """Generate and return a downloadable PDF analysis report for the active session (FR-09)."""
-    session = _require_session(request, session_id)
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
     if len(payload.messages) > MAX_CHAT_ENTRIES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -389,6 +680,14 @@ async def export_dataset_pdf_report(
         )
 
     pdf_bytes = generate_pdf_report(session, payload.messages)
+    _log_audit(
+        request,
+        "dataset_report_pdf",
+        user_id=user.id if user is not None else None,
+        session_id=session.session_id,
+        status_label="ok",
+        detail=f"Exported PDF report ({len(payload.messages)} chat entries).",
+    )
     safe_stem = _safe_report_stem(session.filename)
     return Response(
         content=pdf_bytes,
