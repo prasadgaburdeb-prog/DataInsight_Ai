@@ -56,6 +56,7 @@ def create_app(
     require_auth: bool = True,
     database_url: str | None = None,
     storage_dir: str | Path | None = None,
+    admin_usernames: frozenset[str] | set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> FastAPI:
     """Build and configure the DataInsight AI FastAPI application."""
     application = FastAPI(
@@ -71,11 +72,13 @@ def create_app(
         persistence_cfg = get_persistence_config(
             database_url=database_url,
             storage_dir=storage_dir,
+            admin_usernames=admin_usernames,
         )
         db_engine, db_session_factory = init_db(persistence_cfg.database_url)
         auth_service = AuthService(
             session_factory=db_session_factory,
             token_ttl_hours=persistence_cfg.auth_token_ttl_hours,
+            admin_usernames=persistence_cfg.admin_usernames,
         )
         if session_store is None:
             persistent_store = PersistentSessionStore(

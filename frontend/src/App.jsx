@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Plotly from 'plotly.js-basic-dist-min';
 import {
   ApiError,
   deleteSession,
@@ -9,12 +10,57 @@ import {
   sendChatQuestion,
   uploadDataset,
 } from './api/client';
+import AuditLogPanel from './components/AuditLogPanel';
 import AuthPanel from './components/AuthPanel';
 import ChatPanel from './components/ChatPanel';
 import CleaningPanel from './components/CleaningPanel';
 import DatasetOverview from './components/DatasetOverview';
 import UploadPanel from './components/UploadPanel';
 import './App.css';
+
+const MAX_REPORT_CHARTS = 5;
+
+async function captureReportChartImages(chatMessages, maxCharts = MAX_REPORT_CHARTS) {
+  const candidates = [];
+  for (const msg of chatMessages) {
+    if (msg?.role !== 'assistant' || !Array.isArray(msg.charts)) continue;
+    for (const chart of msg.charts) {
+      if (chart && Array.isArray(chart.data) && chart.data.length > 0) {
+        candidates.push(chart);
+        if (candidates.length >= maxCharts) break;
+      }
+    }
+    if (candidates.length >= maxCharts) break;
+  }
+
+  const images = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const chart = candidates[i];
+    try {
+      const dataUrl = await Plotly.toImage(
+        {
+          data: chart.data,
+          layout: {
+            ...(chart.layout || {}),
+            autosize: false,
+            width: 900,
+            height: 480,
+          },
+        },
+        { format: 'png', width: 900, height: 480 }
+      );
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/png;base64,')) {
+        images.push({
+          title: String(chart.title || `Chart ${i + 1}`),
+          png_base64: dataUrl,
+        });
+      }
+    } catch {
+      // Gracefully skip any chart whose off-screen PNG capture fails
+    }
+  }
+  return images;
+}
 
 function buildReportEntries(chatMessages) {
   const entries = [];
@@ -62,6 +108,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [authNotice, setAuthNotice] = useState('');
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isAuditOpen, setIsAuditOpen] = useState(false);
 
   // Saved sessions state
   const [savedSessions, setSavedSessions] = useState([]);
@@ -108,6 +155,7 @@ export default function App() {
     (message) => {
       setAuthToken(null);
       setCurrentUser(null);
+      setIsAuditOpen(false);
       setSavedSessions([]);
       setSessionsError('');
       setOpeningSessionId(null);
@@ -175,6 +223,7 @@ export default function App() {
     } finally {
       setAuthToken(null);
       setCurrentUser(null);
+      setIsAuditOpen(false);
       setAuthNotice('');
       setSavedSessions([]);
       setSessionsError('');
@@ -332,10 +381,12 @@ export default function App() {
 
     try {
       const reportEntries = buildReportEntries(messages).slice(-50);
+      const chartImages = await captureReportChartImages(messages, MAX_REPORT_CHARTS);
       const { blob, filename: reportFilename } = await exportPdfReport(
         sessionId,
         reportEntries,
-        authToken
+        authToken,
+        chartImages
       );
       const objectUrl = URL.createObjectURL(blob);
       try {
@@ -424,11 +475,39 @@ export default function App() {
                   {currentUser?.username || 'Signed in'}
                 </span>
               </span>
+              {currentUser?.role === 'admin' && (
+                <span className="badge admin-role-pill" title="Administrator role">
+                  Admin
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm header-activity-btn"
+                onClick={() => setIsAuditOpen(true)}
+                disabled={isSigningOut}
+                aria-label="Open activity and audit logs"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                </svg>
+                <span className="header-btn-label">Activity</span>
+              </button>
               <button
                 type="button"
                 className="btn btn--secondary btn--sm"
                 onClick={handleSignOut}
                 disabled={isSigningOut || isUploading || isSending || isExportingPdf}
+                aria-label="Sign out"
               >
                 <svg
                   width="14"
@@ -445,7 +524,9 @@ export default function App() {
                   <polyline points="16 17 21 12 16 7" />
                   <line x1="21" y1="12" x2="9" y2="12" />
                 </svg>
-                <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
+                <span className="header-btn-label">
+                  {isSigningOut ? 'Signing Out...' : 'Sign Out'}
+                </span>
               </button>
             </div>
           )}
@@ -744,6 +825,14 @@ export default function App() {
               />
             </div>
           </main>
+
+          <AuditLogPanel
+            isOpen={isAuditOpen}
+            onClose={() => setIsAuditOpen(false)}
+            authToken={authToken}
+            currentUser={currentUser}
+            onAuthExpired={handleAuthExpired}
+          />
         </>
       )}
     </div>

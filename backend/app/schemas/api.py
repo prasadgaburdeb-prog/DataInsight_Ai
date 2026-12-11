@@ -127,8 +127,14 @@ class ReportChatEntry(BaseModel):
     chart_titles: list[str] = Field(default_factory=list)
 
 
+class ReportChartImage(BaseModel):
+    title: str
+    png_base64: str
+
+
 class ReportExportRequest(BaseModel):
     messages: list[ReportChatEntry] = Field(default_factory=list)
+    chart_images: list[ReportChartImage] = Field(default_factory=list)
 
 
 class AuthCredentialsRequest(BaseModel):
@@ -139,6 +145,7 @@ class AuthCredentialsRequest(BaseModel):
 class AuthUserSchema(BaseModel):
     id: int
     username: str
+    role: str = "user"
 
 
 class AuthTokenResponse(BaseModel):
@@ -172,7 +179,24 @@ class AuditLogItem(BaseModel):
     status: str
     detail: str | None = None
     created_at: str
+    username: str | None = None
 
 
 class AuditLogListResponse(BaseModel):
     logs: list[AuditLogItem] = Field(default_factory=list)
+
+
+class AdminUserItem(BaseModel):
+    id: int
+    username: str
+    role: str = "user"
+    session_count: int = 0
+    created_at: str
+
+
+class AdminUserListResponse(BaseModel):
+    users: list[AdminUserItem] = Field(default_factory=list)
+
+
+class PurgeExpiredResponse(BaseModel):
+    purged_sessions: int

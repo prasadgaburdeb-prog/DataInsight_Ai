@@ -6,6 +6,7 @@ from datetime import timedelta
 import json
 import math
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import update
 
 from app.main import create_app
-from app.services.database import DatasetSessionRecord, utc_now
+from app.services.database import DatasetSessionRecord, init_db, utc_now
 from app.services.session_store import (
     deserialize_dataframe_from_json,
     serialize_dataframe_to_json,
@@ -157,7 +158,11 @@ def test_unauthenticated_access_rejected_with_401(tmp_path: Path) -> None:
             ("POST", "/api/auth/logout", None),
             ("GET", "/api/sessions", None),
             ("GET", "/api/audit-logs", None),
+            ("GET", "/api/admin/audit-logs", None),
+            ("GET", "/api/admin/users", None),
+            ("POST", "/api/admin/purge-expired", None),
             ("GET", "/api/dataset/some-id", None),
+            ("GET", "/api/dataset/some-id/export", None),
             ("DELETE", "/api/dataset/some-id", None),
             ("GET", "/api/dataset/some-id/quality", None),
             ("POST", "/api/dataset/some-id/cleaning/preview", {"operation": "drop_duplicates"}),
@@ -203,6 +208,7 @@ def test_cross_user_isolation_returns_404_and_logs_ownership_denied(tmp_path: Pa
         # User B cannot view, chat, inspect quality, clean, export PDF, or delete User A's session
         forbidden_calls = [
             ("GET", f"/api/dataset/{sid_a}", None),
+            ("GET", f"/api/dataset/{sid_a}/export", None),
             ("POST", "/api/chat", {"session_id": sid_a, "question": "How many rows?"}),
             ("GET", f"/api/dataset/{sid_a}/quality", None),
             ("POST", f"/api/dataset/{sid_a}/cleaning/preview", {"operation": "drop_duplicates"}),
@@ -481,3 +487,130 @@ def test_cors_allows_delete_and_authorization_header(tmp_path: Path) -> None:
     finally:
         if app.state.db_engine is not None:
             app.state.db_engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 8. Item 6: Admin role assignment, admin endpoints, 403 & SQLite migration
+# ---------------------------------------------------------------------------
+
+
+def test_admin_role_assignment_and_endpoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ADMIN_USERNAMES", "SuperAdmin, ops_lead ")
+    app = _make_persistent_app(tmp_path)
+    try:
+        client = TestClient(app)
+
+        # Normal user defaults to role="user"
+        user_regular, token_regular = _register(client, "regular_jane", "RegularPass123!")
+        assert user_regular["role"] == "user"
+        me_regular = client.get("/api/auth/me", headers=_auth_header(token_regular))
+        assert me_regular.status_code == 200
+        assert me_regular.json()["role"] == "user"
+
+        # Username matching ADMIN_USERNAMES (case-insensitive) gets role="admin"
+        user_admin, token_admin = _register(client, "superadmin", "AdminPass123!")
+        assert user_admin["role"] == "admin"
+        me_admin = client.get("/api/auth/me", headers=_auth_header(token_admin))
+        assert me_admin.status_code == 200
+        assert me_admin.json()["role"] == "admin"
+
+        # Non-admin receives 403 FORBIDDEN on all /api/admin/* endpoints and logs admin_access_denied
+        for method, path in [
+            ("GET", "/api/admin/audit-logs"),
+            ("GET", "/api/admin/users"),
+            ("POST", "/api/admin/purge-expired"),
+        ]:
+            resp = client.request(method, path, headers=_auth_header(token_regular))
+            assert resp.status_code == 403, f"{method} {path} returned {resp.status_code}"
+            assert resp.json()["error"]["code"] == "FORBIDDEN"
+
+        regular_logs = client.get("/api/audit-logs", headers=_auth_header(token_regular)).json()["logs"]
+        denied_admin_logs = [e for e in regular_logs if e["action"] == "admin_access_denied"]
+        assert len(denied_admin_logs) == 3
+        assert all(e["status"] == "denied" for e in denied_admin_logs)
+
+        # Upload sessions for regular user (one active, one expired)
+        sid_active = _upload(client, token_regular, filename="active.csv")
+        sid_expired = _upload(client, token_regular, filename="expired.csv")
+        assert sid_active != sid_expired
+
+        store = app.state.session_store
+        with store._session_factory() as db:
+            db.execute(
+                update(DatasetSessionRecord)
+                .where(DatasetSessionRecord.session_id == sid_expired)
+                .values(expires_at=utc_now() - timedelta(hours=2))
+            )
+            db.commit()
+
+        # Admin GET /api/admin/audit-logs sees logs across all users with username
+        adm_logs_resp = client.get("/api/admin/audit-logs", headers=_auth_header(token_admin))
+        assert adm_logs_resp.status_code == 200
+        adm_logs = adm_logs_resp.json()["logs"]
+        usernames_seen = {entry["username"] for entry in adm_logs}
+        assert {"regular_jane", "superadmin"}.issubset(usernames_seen)
+        assert any(entry["action"] == "admin_access_denied" for entry in adm_logs)
+
+        # Admin GET /api/admin/users sees both users with active session counts
+        adm_users_resp = client.get("/api/admin/users", headers=_auth_header(token_admin))
+        assert adm_users_resp.status_code == 200
+        users_by_name = {u["username"]: u for u in adm_users_resp.json()["users"]}
+        assert set(users_by_name.keys()) == {"regular_jane", "superadmin"}
+        assert users_by_name["regular_jane"]["role"] == "user"
+        assert users_by_name["regular_jane"]["session_count"] == 1
+        assert users_by_name["superadmin"]["role"] == "admin"
+        assert users_by_name["superadmin"]["session_count"] == 0
+
+        # Admin POST /api/admin/purge-expired purges the expired session
+        purge_resp = client.post("/api/admin/purge-expired", headers=_auth_header(token_admin))
+        assert purge_resp.status_code == 200
+        assert purge_resp.json() == {"purged_sessions": 1}
+        assert not (tmp_path / "sessions" / sid_expired).exists()
+        assert (tmp_path / "sessions" / sid_active).exists()
+    finally:
+        if app.state.db_engine is not None:
+            app.state.db_engine.dispose()
+
+
+def test_sqlite_role_column_migration_is_idempotent(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    # Create a pre-Item-6 users table without the 'role' column
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username VARCHAR(64) NOT NULL UNIQUE,
+                password_hash VARCHAR(256) NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+            ("legacy_user", "pbkdf2_sha256$200000$00$00", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    engine1, _ = init_db(db_url)
+    try:
+        with engine1.connect() as c:
+            cols = {row[1] for row in c.exec_driver_sql("PRAGMA table_info(users)").fetchall()}
+            assert "role" in cols
+            role_val = c.exec_driver_sql(
+                "SELECT role FROM users WHERE username = 'legacy_user'"
+            ).scalar_one()
+            assert role_val == "user"
+    finally:
+        engine1.dispose()
+
+    # Running init_db a second time must remain completely idempotent
+    engine2, _ = init_db(db_url)
+    engine2.dispose()

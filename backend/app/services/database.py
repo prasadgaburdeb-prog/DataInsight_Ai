@@ -35,6 +35,7 @@ class UserRecord(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -127,6 +128,17 @@ def _ensure_sqlite_parent_dir(database_url: str) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
+def _run_sqlite_migrations(engine: Engine) -> None:
+    """Apply idempotent SQLite schema migrations for existing local databases."""
+    with engine.begin() as conn:
+        rows = conn.exec_driver_sql("PRAGMA table_info(users)").fetchall()
+        existing_cols = {row[1] for row in rows}
+        if existing_cols and "role" not in existing_cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE users ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'user'"
+            )
+
+
 def init_db(database_url: str) -> tuple[Engine, sessionmaker[Session]]:
     """Create SQLAlchemy engine, enable SQLite foreign keys, initialize schema, and return sessionmaker."""
     _ensure_sqlite_parent_dir(database_url)
@@ -147,6 +159,8 @@ def init_db(database_url: str) -> tuple[Engine, sessionmaker[Session]]:
                 cursor.close()
 
     Base.metadata.create_all(bind=engine)
+    if database_url.startswith("sqlite"):
+        _run_sqlite_migrations(engine)
     session_factory: sessionmaker[Session] = sessionmaker(
         bind=engine,
         autoflush=False,

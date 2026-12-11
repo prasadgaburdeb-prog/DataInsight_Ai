@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
+import struct
 import zlib
 
 import numpy as np
@@ -13,8 +15,10 @@ from fastapi.testclient import TestClient
 from app.analytics.profiling import build_dataset_overview
 from app.analytics.report import (
     MAX_CATEGORICAL_COLUMNS,
+    MAX_CHART_PNG_BYTES,
     MAX_CHAT_ENTRIES,
     MAX_NUMERIC_COLUMNS,
+    MAX_REPORT_CHARTS,
     build_report_context,
     generate_pdf_report,
     render_pdf_report,
@@ -340,6 +344,19 @@ def test_pdf_report_endpoint_too_many_messages_returns_400() -> None:
     assert body["error"]["code"] == "REPORT_TOO_MANY_MESSAGES"
 
 
+def _make_minimal_png(width: int = 8, height: int = 4) -> bytes:
+    """Create a valid minimal RGB PNG image in memory without external dependencies."""
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        body = chunk_type + data
+        crc = zlib.crc32(body) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_rows = b"".join(b"\x00" + (b"\x20\x60\xc0" * width) for _ in range(height))
+    idat = zlib.compress(raw_rows)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
 def test_pdf_report_endpoint_does_not_leak_secrets(monkeypatch) -> None:
     secret_val = "AIzaSySuperSecretKeyDoNotLeak12345"
     monkeypatch.setenv("GEMINI_API_KEY", secret_val)
@@ -355,3 +372,111 @@ def test_pdf_report_endpoint_does_not_leak_secrets(monkeypatch) -> None:
     assert resp.status_code == 200
     assert secret_val.encode("utf-8") not in resp.content
     assert secret_val not in _extract_pdf_text_streams(resp.content)
+
+
+# ---------------------------------------------------------------------------
+# Item 4: Embedded Chart PNGs in PDF Reports (FR-09)
+# ---------------------------------------------------------------------------
+
+
+def test_pdf_report_embeds_valid_chart_pngs_in_section_1() -> None:
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
+    client = TestClient(app)
+    session_id = _upload_sample_csv(client, filename="charts_sales.csv")
+
+    png_b64 = base64.b64encode(_make_minimal_png(16, 8)).decode("ascii")
+    data_url = f"data:image/png;base64,{png_b64}"
+
+    payload = {
+        "messages": [{"question": "Show revenue by region", "answer": "East leads."}],
+        "chart_images": [
+            {"title": "Revenue by Region", "png_base64": data_url},
+            {"title": "Units Distribution \u2014 Q1 \u20ac", "png_base64": png_b64},
+        ],
+    }
+    resp = client.post(f"/api/dataset/{session_id}/report/pdf", json=payload)
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/pdf"
+    assert resp.content.startswith(b"%PDF-")
+    assert b"%%EOF" in resp.content[-64:]
+    # Confirm fpdf2 embedded actual image XObjects
+    assert b"/Subtype /Image" in resp.content
+
+    extracted = _extract_pdf_text_streams(resp.content)
+    assert "1.5 Computed Visualizations" in extracted
+    assert "Figure 1: Revenue by Region" in extracted
+    assert "Figure 2: Units Distribution -- Q1 EUR" in extracted
+    # Embedded visualizations must appear inside Section 1 before Section 2
+    assert extracted.index("1.5 Computed Visualizations") < extracted.index(
+        "Section 2: Model-Generated Explanations"
+    )
+
+
+def test_pdf_report_backward_compatible_without_chart_images() -> None:
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
+    client = TestClient(app)
+    session_id = _upload_sample_csv(client, filename="no_charts.csv")
+
+    resp = client.post(
+        f"/api/dataset/{session_id}/report/pdf",
+        json={"messages": []},
+    )
+    assert resp.status_code == 200
+    assert resp.content.startswith(b"%PDF-")
+    extracted = _extract_pdf_text_streams(resp.content)
+    assert "1.5 Computed Visualizations" not in extracted
+
+
+def test_pdf_report_rejects_invalid_non_png_oversized_and_too_many_charts() -> None:
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
+    client = TestClient(app)
+    session_id = _upload_sample_csv(client, filename="invalid_charts.csv")
+
+    # 1. Invalid base64
+    resp_bad_b64 = client.post(
+        f"/api/dataset/{session_id}/report/pdf",
+        json={
+            "messages": [],
+            "chart_images": [{"title": "Bad B64", "png_base64": "not-valid-base64!!!"}],
+        },
+    )
+    assert resp_bad_b64.status_code == 400
+    assert resp_bad_b64.json()["error"]["code"] == "INVALID_CHART_IMAGE"
+
+    # 2. Valid base64 but non-PNG content (e.g. JPEG / plain text)
+    fake_jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0JFIF_NOT_A_PNG").decode("ascii")
+    resp_non_png = client.post(
+        f"/api/dataset/{session_id}/report/pdf",
+        json={
+            "messages": [],
+            "chart_images": [{"title": "Fake JPEG", "png_base64": fake_jpeg_b64}],
+        },
+    )
+    assert resp_non_png.status_code == 400
+    assert resp_non_png.json()["error"]["code"] == "INVALID_CHART_IMAGE"
+
+    # 3. Oversized PNG payload (> MAX_CHART_PNG_BYTES)
+    oversized_bytes = b"\x89PNG\r\n\x1a\n" + (b"\x00" * MAX_CHART_PNG_BYTES)
+    oversized_b64 = base64.b64encode(oversized_bytes).decode("ascii")
+    resp_oversized = client.post(
+        f"/api/dataset/{session_id}/report/pdf",
+        json={
+            "messages": [],
+            "chart_images": [{"title": "Huge PNG", "png_base64": oversized_b64}],
+        },
+    )
+    assert resp_oversized.status_code == 400
+    assert resp_oversized.json()["error"]["code"] == "INVALID_CHART_IMAGE"
+
+    # 4. More than MAX_REPORT_CHARTS charts
+    valid_b64 = base64.b64encode(_make_minimal_png()).decode("ascii")
+    too_many_charts = [
+        {"title": f"Chart {i}", "png_base64": valid_b64}
+        for i in range(MAX_REPORT_CHARTS + 1)
+    ]
+    resp_too_many = client.post(
+        f"/api/dataset/{session_id}/report/pdf",
+        json={"messages": [], "chart_images": too_many_charts},
+    )
+    assert resp_too_many.status_code == 400
+    assert resp_too_many.json()["error"]["code"] == "INVALID_CHART_IMAGE"

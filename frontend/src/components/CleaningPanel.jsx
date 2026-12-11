@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   applyCleaning,
+  exportCleanedDataset,
   fetchDataQuality,
   previewCleaning,
   resetDatasetToOriginal,
@@ -42,6 +43,8 @@ export default function CleaningPanel({
   const [quality, setQuality] = useState(null);
   const [isLoadingQuality, setIsLoadingQuality] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState(null);
+  const [exportError, setExportError] = useState('');
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
 
@@ -58,6 +61,7 @@ export default function CleaningPanel({
   });
 
   const actionInFlightRef = useRef(false);
+  const exportInFlightRef = useRef(false);
 
   const toggleGroup = (key) => {
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -298,6 +302,61 @@ export default function CleaningPanel({
     } finally {
       setIsBusy(false);
       actionInFlightRef.current = false;
+    }
+  };
+
+  const handleExportDataset = async (format) => {
+    if (
+      !sessionId ||
+      exportInFlightRef.current ||
+      disabled ||
+      isBusy ||
+      isLoadingQuality
+    ) {
+      return;
+    }
+
+    exportInFlightRef.current = true;
+    setExportingFormat(format);
+    setExportError('');
+
+    try {
+      const { blob, filename: downloadName } = await exportCleanedDataset(
+        sessionId,
+        format,
+        authToken
+      );
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        link.download = downloadName || `dataset.${format}`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        (err.status === 401 || err.code === 'AUTH_REQUIRED')
+      ) {
+        onAuthExpired?.(err.message);
+      } else if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
+        setExportError(
+          'Your dataset session expired. Please click "New Dataset" in Overview and upload your file again.'
+        );
+      } else {
+        setExportError(
+          err instanceof ApiError
+            ? err.message
+            : `Unable to export dataset as ${format.toUpperCase()}.`
+        );
+      }
+    } finally {
+      setExportingFormat(null);
+      exportInFlightRef.current = false;
     }
   };
 
@@ -803,6 +862,72 @@ export default function CleaningPanel({
               </svg>
               <span>Reset to Original</span>
             </button>
+          </div>
+
+          <div className="cleaning-export-bar" role="region" aria-label="Export active dataset">
+            <div className="cleaning-export-header">
+              <h3>Export Active Dataset</h3>
+              <span className="cleaning-export-hint">
+                Downloads the current {versionLabel} version
+              </span>
+            </div>
+            <div className="cleaning-export-actions">
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => handleExportDataset('csv')}
+                disabled={controlsDisabled || Boolean(exportingFormat)}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>
+                  {exportingFormat === 'csv' ? 'Downloading CSV...' : 'Download CSV'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => handleExportDataset('xlsx')}
+                disabled={controlsDisabled || Boolean(exportingFormat)}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span>
+                  {exportingFormat === 'xlsx' ? 'Downloading XLSX...' : 'Download XLSX'}
+                </span>
+              </button>
+            </div>
+            {exportError && (
+              <div className="alert alert--error" role="alert">
+                {exportError}
+              </div>
+            )}
           </div>
 
           {appliedSteps.length > 0 && (

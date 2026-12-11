@@ -203,6 +203,17 @@ body {
   white-space: nowrap;
 }
 
+.admin-role-pill {
+  background: #ede9fe;
+  color: #5b21b6;
+  border: 1px solid #ddd6fe;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.22rem 0.52rem;
+}
+
 /* Mobile Segmented Switcher (hidden on desktop >= 961px) */
 .mobile-switcher {
   display: none;
@@ -1491,6 +1502,44 @@ body {
   border-top: 1px solid var(--border);
 }
 
+/* Cleaning Export Bar */
+.cleaning-export-bar {
+  margin-top: 0.9rem;
+  padding: 0.85rem 0.9rem;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cleaning-export-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.cleaning-export-header h3 {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.cleaning-export-hint {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.cleaning-export-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem;
+}
+
 /* Preview Diff Card */
 .preview-card {
   margin-top: 0.9rem;
@@ -1817,6 +1866,228 @@ body {
   flex: 1 1 0;
 }
 
+/* Activity & Audit Log Modal */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(15, 23, 42, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+}
+
+.audit-modal {
+  width: 100%;
+  max-width: 920px;
+  max-height: calc(100vh - 2.5rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.audit-modal-header {
+  padding: 1.1rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: var(--surface);
+}
+
+.audit-modal-title-group {
+  min-width: 0;
+}
+
+.audit-modal-title-group h2 {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.audit-modal-subtitle {
+  margin: 0.2rem 0 0;
+  font-size: 0.81rem;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.audit-inline-pill {
+  padding: 0.12rem 0.45rem;
+}
+
+.audit-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.audit-tabs {
+  margin: 0.85rem 1.25rem 0;
+  flex-shrink: 0;
+}
+
+.audit-modal-body {
+  padding: 1rem 1.25rem 1.25rem;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.audit-section,
+.audit-admin-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.audit-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.audit-search-wrap {
+  width: 100%;
+}
+
+.audit-alert {
+  margin-top: 0;
+}
+
+.audit-admin-card {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0.95rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.audit-admin-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.audit-admin-card-header h3 {
+  margin: 0;
+  font-size: 0.93rem;
+  font-weight: 650;
+}
+
+.audit-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  text-align: left;
+}
+
+.audit-table th {
+  padding: 0.58rem 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.audit-table td {
+  padding: 0.58rem 0.75rem;
+  border-bottom: 1px solid var(--surface-muted);
+  color: var(--text-secondary);
+  vertical-align: top;
+}
+
+.audit-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.audit-table tbody tr:hover {
+  background: var(--surface-subtle);
+}
+
+.audit-action-code,
+.audit-session-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  background: var(--surface-muted);
+  color: var(--text);
+  padding: 0.14rem 0.42rem;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.audit-session-code {
+  color: var(--text-secondary);
+}
+
+.audit-detail-cell {
+  max-width: 280px;
+  word-break: break-word;
+}
+
+.audit-time-cell {
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.77rem;
+}
+
+.audit-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.audit-status-badge--ok {
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.audit-status-badge--warn {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.audit-status-badge--error {
+  background: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+}
+
 /* Tablet & Mobile Portability (<= 960px) */
 @media (max-width: 960px) {
   .mobile-switcher {
@@ -1966,7 +2237,52 @@ body {
   }
 
   .cleaning-actions,
-  .version-controls {
+  .version-controls,
+  .cleaning-export-actions {
     grid-template-columns: 1fr;
+  }
+
+  .header-user {
+    gap: 0.35rem;
+  }
+
+  .header-btn-label {
+    display: none;
+  }
+
+  .admin-role-pill {
+    display: none;
+  }
+
+  .audit-inline-pill {
+    display: inline-flex;
+  }
+
+  .modal-backdrop {
+    padding: 0;
+    align-items: flex-end;
+  }
+
+  .audit-modal {
+    max-width: 100%;
+    max-height: 92dvh;
+    border-radius: 16px 16px 0 0;
+    border-bottom: none;
+  }
+
+  .audit-modal-header {
+    padding: 0.9rem 1rem;
+  }
+
+  .audit-tabs {
+    margin: 0.75rem 1rem 0;
+  }
+
+  .audit-modal-body {
+    padding: 0.85rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .audit-close-label {
+    display: none;
   }
 }

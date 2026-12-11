@@ -105,6 +105,13 @@ class PersistenceConfig:
     storage_dir: Path
     session_retention_hours: int = 24
     auth_token_ttl_hours: int = 24
+    admin_usernames: frozenset[str] = frozenset()
+
+
+def _parse_admin_usernames(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    return frozenset(name.strip().lower() for name in raw.split(",") if name.strip())
 
 
 def _resolve_backend_path(raw_path: str) -> Path:
@@ -133,6 +140,7 @@ def get_persistence_config(
     *,
     database_url: str | None = None,
     storage_dir: str | Path | None = None,
+    admin_usernames: frozenset[str] | set[str] | list[str] | tuple[str, ...] | None = None,
 ) -> PersistenceConfig:
     """Build PersistenceConfig from environment variables with safe defaults."""
     raw_db = database_url if database_url is not None else os.getenv("DATABASE_URL", "sqlite:///./data/datainsight.db")
@@ -141,11 +149,17 @@ def get_persistence_config(
         if storage_dir is not None
         else os.getenv("STORAGE_DIR", "./data/sessions")
     )
+    resolved_admins = (
+        frozenset(name.strip().lower() for name in admin_usernames if name and name.strip())
+        if admin_usernames is not None
+        else _parse_admin_usernames(os.getenv("ADMIN_USERNAMES", ""))
+    )
     return PersistenceConfig(
         database_url=normalize_database_url(raw_db),
         storage_dir=_resolve_backend_path(raw_storage),
         session_retention_hours=_get_int_env("SESSION_RETENTION_HOURS", 24, minimum=1),
         auth_token_ttl_hours=_get_int_env("AUTH_TOKEN_TTL_HOURS", 24, minimum=1),
+        admin_usernames=resolved_admins,
     )
 
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import PurePosixPath
 import re
 
+import pandas as pd
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, Response, UploadFile, status
 
 from app.agents.data_agent import MAX_QUESTION_LENGTH, AgentInputError
@@ -15,6 +17,8 @@ from app.analytics.profiling import build_dataset_overview
 from app.analytics.report import MAX_CHAT_ENTRIES, generate_pdf_report
 from app.core.config import AnalyticsLimits
 from app.schemas.api import (
+    AdminUserItem,
+    AdminUserListResponse,
     AuditLogItem,
     AuditLogListResponse,
     AuthCredentialsRequest,
@@ -29,6 +33,7 @@ from app.schemas.api import (
     DataQualityResponse,
     DatasetOverviewSchema,
     HealthResponse,
+    PurgeExpiredResponse,
     ReportExportRequest,
     SessionListResponse,
     SessionSummaryItem,
@@ -37,6 +42,7 @@ from app.schemas.api import (
     UploadResponse,
 )
 from app.services.auth import (
+    AdminForbiddenError,
     AuthenticationRequiredError,
     AuthService,
     AuthUser,
@@ -126,6 +132,23 @@ def _require_auth_user(request: Request, *, always_require: bool = False) -> Aut
     user = auth_service.authenticate_token(raw_token)
     if user is None:
         raise AuthenticationRequiredError("Invalid, expired, or revoked Bearer token.")
+    return user
+
+
+def _require_admin_user(request: Request, *, endpoint: str) -> AuthUser:
+    """Require an authenticated admin user; log admin_access_denied and raise 403 otherwise."""
+    user = _require_auth_user(request, always_require=True)
+    assert user is not None
+    if user.role != "admin":
+        _log_audit(
+            request,
+            "admin_access_denied",
+            user_id=user.id,
+            session_id=None,
+            status_label="denied",
+            detail=f"Non-admin user '{user.username}' attempted to access {endpoint}.",
+        )
+        raise AdminForbiddenError()
     return user
 
 
@@ -225,7 +248,7 @@ async def register_user(
     return AuthTokenResponse(
         access_token=raw_token,
         token_type="bearer",
-        user=AuthUserSchema(id=user.id, username=user.username),
+        user=AuthUserSchema(id=user.id, username=user.username, role=user.role),
     )
 
 
@@ -247,7 +270,7 @@ async def login_user(
     return AuthTokenResponse(
         access_token=raw_token,
         token_type="bearer",
-        user=AuthUserSchema(id=user.id, username=user.username),
+        user=AuthUserSchema(id=user.id, username=user.username, role=user.role),
     )
 
 
@@ -277,7 +300,7 @@ async def get_current_user(request: Request) -> AuthUserSchema:
     """Return the authenticated user's profile."""
     user = _require_auth_user(request, always_require=True)
     assert user is not None
-    return AuthUserSchema(id=user.id, username=user.username)
+    return AuthUserSchema(id=user.id, username=user.username, role=user.role)
 
 
 @router.get(
@@ -312,6 +335,67 @@ async def list_user_audit_logs(
         return AuditLogListResponse(logs=[])
     logs = auth_service.list_audit_logs(user_id=user.id, limit=limit)
     return AuditLogListResponse(logs=[AuditLogItem(**entry) for entry in logs])
+
+
+# ---------------------------------------------------------------------------
+# Admin Endpoints (SRS §2.3)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/api/admin/audit-logs",
+    response_model=AuditLogListResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["admin"],
+)
+async def list_admin_audit_logs(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> AuditLogListResponse:
+    """Return system-wide audit logs across all users (admin-only)."""
+    _require_admin_user(request, endpoint="GET /api/admin/audit-logs")
+    auth_service = _get_auth_service(request)
+    if auth_service is None:
+        return AuditLogListResponse(logs=[])
+    logs = auth_service.list_all_audit_logs(limit=limit)
+    return AuditLogListResponse(logs=[AuditLogItem(**entry) for entry in logs])
+
+
+@router.get(
+    "/api/admin/users",
+    response_model=AdminUserListResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["admin"],
+)
+async def list_admin_users(request: Request) -> AdminUserListResponse:
+    """Return registered users and their active session counts (admin-only)."""
+    _require_admin_user(request, endpoint="GET /api/admin/users")
+    auth_service = _get_auth_service(request)
+    if auth_service is None:
+        return AdminUserListResponse(users=[])
+    users = auth_service.list_users_summary()
+    return AdminUserListResponse(users=[AdminUserItem(**u) for u in users])
+
+
+@router.post(
+    "/api/admin/purge-expired",
+    response_model=PurgeExpiredResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["admin"],
+)
+async def admin_purge_expired_sessions(request: Request) -> PurgeExpiredResponse:
+    """Purge all expired dataset sessions and their disk snapshots (admin-only)."""
+    admin_user = _require_admin_user(request, endpoint="POST /api/admin/purge-expired")
+    purged = _get_store(request).purge_expired_sessions()
+    _log_audit(
+        request,
+        "admin_purge_expired",
+        user_id=admin_user.id,
+        session_id=None,
+        status_label="ok",
+        detail=f"Purged {purged} expired session(s).",
+    )
+    return PurgeExpiredResponse(purged_sessions=purged)
 
 
 # ---------------------------------------------------------------------------
@@ -679,14 +763,21 @@ async def export_dataset_pdf_report(
             },
         )
 
-    pdf_bytes = generate_pdf_report(session, payload.messages)
+    pdf_bytes = generate_pdf_report(
+        session,
+        payload.messages,
+        chart_images=payload.chart_images,
+    )
     _log_audit(
         request,
         "dataset_report_pdf",
         user_id=user.id if user is not None else None,
         session_id=session.session_id,
         status_label="ok",
-        detail=f"Exported PDF report ({len(payload.messages)} chat entries).",
+        detail=(
+            f"Exported PDF report ({len(payload.messages)} chat entries, "
+            f"{len(payload.chart_images)} chart image(s))."
+        ),
     )
     safe_stem = _safe_report_stem(session.filename)
     return Response(
@@ -694,6 +785,84 @@ async def export_dataset_pdf_report(
         media_type="application/pdf",
         headers={
             "Content-Disposition": f'attachment; filename="{safe_stem}_report.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cleaned Dataset Export (SRS §11)
+# ---------------------------------------------------------------------------
+
+
+_ALLOWED_EXPORT_FORMATS = frozenset({"csv", "xlsx"})
+
+
+@router.get(
+    "/api/dataset/{session_id}/export",
+    tags=["datasets"],
+    responses={
+        200: {
+            "description": "Downloadable CSV or XLSX file for the active dataset version.",
+        }
+    },
+)
+async def export_cleaned_dataset(
+    session_id: str,
+    request: Request,
+    export_format: str = Query(default="csv", alias="format"),
+) -> Response:
+    """Export the active dataset version as a downloadable CSV or XLSX file (SRS §11)."""
+    user = _require_auth_user(request)
+    session = _require_session(request, session_id, user)
+
+    fmt = (export_format or "").strip().lower()
+    if fmt not in _ALLOWED_EXPORT_FORMATS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "INVALID_EXPORT_FORMAT",
+                "message": f"Unsupported export format '{export_format}'. Allowed formats are 'csv' and 'xlsx'.",
+            },
+        )
+
+    safe_stem = _safe_report_stem(session.filename)
+    version = int(session.version_number)
+
+    if fmt == "csv":
+        content_bytes = session.df.to_csv(index=False).encode("utf-8-sig")
+        media_type = "text/csv; charset=utf-8"
+        download_filename = f"{safe_stem}_v{version}.csv"
+    else:
+        export_df = session.df
+        tz_cols = [
+            col
+            for col in export_df.columns
+            if isinstance(export_df[col].dtype, pd.DatetimeTZDtype)
+        ]
+        if tz_cols:
+            export_df = export_df.copy()
+            for col in tz_cols:
+                export_df[col] = export_df[col].dt.tz_localize(None)
+        buf = io.BytesIO()
+        export_df.to_excel(buf, index=False, engine="openpyxl")
+        content_bytes = buf.getvalue()
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        download_filename = f"{safe_stem}_v{version}.xlsx"
+
+    _log_audit(
+        request,
+        "dataset_export",
+        user_id=user.id if user is not None else None,
+        session_id=session.session_id,
+        status_label="ok",
+        detail=f"Exported dataset v{version} as {fmt.upper()} ({len(session.df)} rows).",
+    )
+    return Response(
+        content=content_bytes,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{download_filename}"',
             "Cache-Control": "no-store",
         },
     )

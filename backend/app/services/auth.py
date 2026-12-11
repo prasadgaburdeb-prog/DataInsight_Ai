@@ -13,7 +13,14 @@ from typing import Any
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.services.database import AuditLogRecord, AuthTokenRecord, UserRecord, ensure_utc, utc_now
+from app.services.database import (
+    AuditLogRecord,
+    AuthTokenRecord,
+    DatasetSessionRecord,
+    UserRecord,
+    ensure_utc,
+    utc_now,
+)
 
 _PBKDF2_ALGORITHM = "sha256"
 _PBKDF2_ITERATIONS = 200_000
@@ -62,12 +69,20 @@ class AuthenticationRequiredError(AuthError):
         super().__init__(code="AUTH_REQUIRED", message=message, status_code=401)
 
 
+class AdminForbiddenError(AuthError):
+    """Raised when a non-admin user attempts to access an admin-only endpoint."""
+
+    def __init__(self, message: str = "Administrator privileges are required for this action.") -> None:
+        super().__init__(code="FORBIDDEN", message=message, status_code=403)
+
+
 @dataclass(frozen=True)
 class AuthUser:
     """Public authenticated user identity (never includes password hashes)."""
 
     id: int
     username: str
+    role: str = "user"
 
 
 def hash_password(password: str) -> str:
@@ -139,11 +154,18 @@ class AuthService:
         self,
         session_factory: sessionmaker[Session],
         token_ttl_hours: int = 24,
+        admin_usernames: frozenset[str] | set[str] | None = None,
     ) -> None:
         if token_ttl_hours < 1:
             raise ValueError("token_ttl_hours must be >= 1.")
         self._session_factory = session_factory
         self._token_ttl_hours = token_ttl_hours
+        self._admin_usernames: frozenset[str] = frozenset(
+            name.strip().lower() for name in (admin_usernames or ()) if name and name.strip()
+        )
+
+    def _resolve_role(self, username: str) -> str:
+        return "admin" if username.strip().lower() in self._admin_usernames else "user"
 
     def _issue_token_in_tx(self, db: Session, user_id: int) -> str:
         raw_token = secrets.token_urlsafe(32)
@@ -174,6 +196,7 @@ class AuthService:
             user_record = UserRecord(
                 username=clean_username,
                 password_hash=pw_hash,
+                role=self._resolve_role(clean_username),
                 created_at=utc_now(),
             )
             db.add(user_record)
@@ -191,7 +214,7 @@ class AuthService:
                 )
             )
             db.commit()
-            return AuthUser(id=user_record.id, username=user_record.username), raw_token
+            return AuthUser(id=user_record.id, username=user_record.username, role=user_record.role), raw_token
 
     def login(self, username: str, password: str) -> tuple[AuthUser, str]:
         """Verify credentials and issue a new Bearer token."""
@@ -218,6 +241,10 @@ class AuthService:
                     db.commit()
                 raise InvalidCredentialsError()
 
+            expected_role = self._resolve_role(user_record.username)
+            if user_record.role != expected_role:
+                user_record.role = expected_role
+
             raw_token = self._issue_token_in_tx(db, user_record.id)
             db.add(
                 AuditLogRecord(
@@ -230,7 +257,7 @@ class AuthService:
                 )
             )
             db.commit()
-            return AuthUser(id=user_record.id, username=user_record.username), raw_token
+            return AuthUser(id=user_record.id, username=user_record.username, role=user_record.role), raw_token
 
     def authenticate_token(self, raw_token: str) -> AuthUser | None:
         """Validate a raw Bearer token against its stored SHA-256 hash, expiry, and revocation."""
@@ -254,7 +281,11 @@ class AuthService:
             if ensure_utc(token_record.expires_at) <= now:
                 return None
 
-            return AuthUser(id=user_record.id, username=user_record.username)
+            return AuthUser(
+                id=user_record.id,
+                username=user_record.username,
+                role=user_record.role or "user",
+            )
 
     def logout(self, raw_token: str) -> bool:
         """Revoke the provided Bearer token so it can no longer authenticate requests."""
@@ -329,4 +360,53 @@ class AuthService:
                     "created_at": ensure_utc(rec.created_at).isoformat(),
                 }
                 for rec in records
+            ]
+
+    def list_all_audit_logs(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return recent system-wide audit logs with associated usernames (admin-only)."""
+        bounded_limit = max(1, min(int(limit), 500))
+        with self._session_factory() as db:
+            rows = db.execute(
+                select(AuditLogRecord, UserRecord.username)
+                .outerjoin(UserRecord, AuditLogRecord.user_id == UserRecord.id)
+                .order_by(desc(AuditLogRecord.created_at), desc(AuditLogRecord.id))
+                .limit(bounded_limit)
+            ).all()
+
+            return [
+                {
+                    "id": rec.id,
+                    "action": rec.action,
+                    "session_id": rec.session_id,
+                    "status": rec.status,
+                    "detail": rec.detail,
+                    "created_at": ensure_utc(rec.created_at).isoformat(),
+                    "username": username,
+                }
+                for rec, username in rows
+            ]
+
+    def list_users_summary(self) -> list[dict[str, Any]]:
+        """Return registered users and their active non-expired session counts (admin-only)."""
+        now = utc_now()
+        with self._session_factory() as db:
+            users = db.scalars(select(UserRecord).order_by(UserRecord.id)).all()
+            sessions = db.execute(
+                select(DatasetSessionRecord.owner_id, DatasetSessionRecord.expires_at)
+            ).all()
+
+            counts_by_user: dict[int, int] = {}
+            for owner_id, expires_at in sessions:
+                if expires_at is not None and ensure_utc(expires_at) > now:
+                    counts_by_user[owner_id] = counts_by_user.get(owner_id, 0) + 1
+
+            return [
+                {
+                    "id": user.id,
+                    "username": user.username,
+                    "role": user.role or "user",
+                    "session_count": counts_by_user.get(user.id, 0),
+                    "created_at": ensure_utc(user.created_at).isoformat(),
+                }
+                for user in users
             ]

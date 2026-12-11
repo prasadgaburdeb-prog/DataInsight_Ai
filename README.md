@@ -9,13 +9,13 @@ Sign in, upload a CSV or XLSX dataset, reopen or delete saved sessions, inspect 
 ## Architecture
 
 ```
-React + Vite UI (Auth, Saved Sessions, Overview, Clean Data, PDF Export, Chat & Plotly Charts)
-  └─► FastAPI API (/api/auth/*, /api/sessions, /api/audit-logs, /api/upload, /api/dataset/{session_id}*, /api/chat)
-        ├─► Auth & Ownership Layer (PBKDF2-HMAC-SHA256 passwords, hashed Bearer tokens, per-user isolation)
+React + Vite UI (Auth, Saved Sessions, Activity/Audit Viewer, Overview, Clean Data & CSV/XLSX Export, PDF Export, Chat & Plotly Charts)
+  └─► FastAPI API (/api/auth/*, /api/sessions, /api/audit-logs, /api/admin/*, /api/upload, /api/dataset/{session_id}*, /api/chat)
+        ├─► Auth, Roles & Ownership Layer (PBKDF2-HMAC-SHA256 passwords, hashed Bearer tokens, per-user isolation, optional admin role)
         ├─► Persistent Session Store (SQLite + SQLAlchemy metadata/versions/audit logs + Parquet/CSV artifacts)
-        ├─► Safe CSV/XLSX Loader & Profiler (Pandas / openpyxl)
+        ├─► Safe CSV/XLSX Loader, Profiler & Cleaned Dataset Exporter (Pandas / openpyxl)
         ├─► Deterministic Cleaning Engine (preview / apply on copies only + bounded undo stack)
-        ├─► PDF Report Generator (fpdf2: computed findings + model explanations)
+        ├─► PDF Report Generator (fpdf2: computed findings + validated chart PNGs + model explanations)
         └─► Gemini Agent (google-genai)
               └─► Allowlisted Deterministic Pandas Tools
                     ├── get_dataset_overview
@@ -61,6 +61,7 @@ DATABASE_URL=sqlite:///./data/datainsight.db
 STORAGE_DIR=./data/sessions
 SESSION_RETENTION_HOURS=24
 AUTH_TOKEN_TTL_HOURS=24
+ADMIN_USERNAMES=
 ```
 
 > **Never commit `backend/.env` to Git.** Both `.gitignore` and `backend/.gitignore` exclude `.env` files while keeping `.env.example` tracked.
@@ -117,27 +118,34 @@ All dataset, session, cleaning, chat, PDF report, and audit-log endpoints requir
 | `POST /api/dataset/{session_id}/cleaning/apply` | JSON `{"operation", "column", "strategy", "fill_value"}` | `{"overview", "quality", "message"}` after pushing previous state to undo stack |
 | `POST /api/dataset/{session_id}/cleaning/undo` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to previous version (`400` if already Original) |
 | `POST /api/dataset/{session_id}/cleaning/reset` | Path parameter `session_id` | `{"overview", "quality", "message"}` restored to the immutable original dataset |
-| `POST /api/dataset/{session_id}/report/pdf` | JSON `{"messages": [{"question", "answer", "tool_summary", "chart_titles"}]}` | `application/pdf` attachment (`Content-Disposition: attachment; filename="..._report.pdf"`) |
+| `GET /api/dataset/{session_id}/export?format=csv\|xlsx` | Path parameter `session_id`, query `format` (`csv` or `xlsx`) | Downloadable CSV (`text/csv`) or XLSX (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) of the active dataset version |
+| `POST /api/dataset/{session_id}/report/pdf` | JSON `{"messages": [{"question", "answer", "tool_summary", "chart_titles"}], "chart_images": [{"title", "png_base64"}]}` | `application/pdf` attachment with embedded validated chart PNGs (`Content-Disposition: attachment; filename="..._report.pdf"`) |
 | `GET /api/audit-logs` | `Authorization: Bearer <token>` | `{"logs": [{id, action, session_id, status, detail, created_at}]}` for the signed-in user |
+| `GET /api/admin/audit-logs?limit=100` | Admin `Authorization: Bearer <token>` | `{"logs": [{id, action, session_id, status, detail, created_at, username}]}` across all users (`403` for non-admins) |
+| `GET /api/admin/users` | Admin `Authorization: Bearer <token>` | `{"users": [{id, username, role, session_count, created_at}]}` summary (`403` for non-admins) |
+| `POST /api/admin/purge-expired` | Admin `Authorization: Bearer <token>` | `{"purged_sessions": <int>}` after purging expired sessions (`403` for non-admins) |
 
 ### Authentication, Persistent Sessions & Audit Logs (Phase 6D)
 
 - **SQLite + SQLAlchemy persistence:** User accounts, hashed auth tokens, dataset session metadata, version history, and audit events are persisted in SQLite (`DATABASE_URL`, defaulting to `sqlite:///./data/datainsight.db`), while dataset snapshots are stored safely on disk under `STORAGE_DIR` (without `pickle`). Sessions survive backend restarts.
 - **Authentication & per-user ownership:** Users sign up or sign in via `/api/auth/*` and receive a Bearer token (kept strictly in React memory on the frontend — never `localStorage` or `sessionStorage`). Every session route enforces ownership against the authenticated user; cross-user access attempts return `404` and record an `ownership_denied` audit entry.
 - **Saved sessions & explicit deletion:** Authenticated users can list their active sessions (`GET /api/sessions`), reopen any saved session in the UI, or permanently delete a session and its stored files (`DELETE /api/dataset/{session_id}`).
-- **Audit trail:** Security and dataset lifecycle actions (authentication, uploads, cleaning steps, PDF exports, deletions, and ownership denials) are recorded and inspectable per user via `GET /api/audit-logs`.
+- **Audit trail & Activity UI viewer:** Security and dataset lifecycle actions (authentication, uploads, cleaning steps, dataset exports, PDF exports, deletions, and ownership/admin denials) are recorded and inspectable via `GET /api/audit-logs` or directly in the UI by clicking **Activity** in the header (with Refresh and client-side action/text filtering).
+- **Optional Admin role (`ADMIN_USERNAMES`):** Users default to `role="user"`. To grant administrator access to specific accounts, set `ADMIN_USERNAMES` in `backend/.env` as a comma-separated list of usernames (default empty). Admin users see an `Admin` badge and an **Admin** tab inside the **Activity** modal backed by `GET /api/admin/audit-logs`, `GET /api/admin/users`, and `POST /api/admin/purge-expired`. Non-admin requests to `/api/admin/*` return `403 FORBIDDEN` and record an `admin_access_denied` audit entry.
 - **Retention & TTL controls:** Configure `SESSION_RETENTION_HOURS` to control automatic session expiration/cleanup and `AUTH_TOKEN_TTL_HOURS` to control Bearer token lifetime.
 
-### Data Cleaning & Undo/Reset Workflow (Phase 6B)
+### Data Cleaning, Undo/Reset & Cleaned Dataset Export (Phase 6B + Export)
 
 - **Allowlisted operations:** `drop_duplicates`, `drop_missing_rows`, `fill_missing` (`mean`, `median`, `mode`, `constant`), `trim_whitespace`, and `cap_outliers_iqr`.
 - **Two-step confirmation:** Open the **Clean Data** tab, inspect detected issues, click **Preview** to review exact before/after row, null, and duplicate counts, then click **Apply Change**.
 - **Non-destructive versioning:** The original uploaded DataFrame is never mutated. Every applied step increments the version badge (`Original` → `v1`, `v2`, ...) and updates both the Overview panel and subsequent `/api/chat` queries. Use **Undo Last** to step back or **Reset to Original** at any time.
+- **Downloadable cleaned datasets:** Click **Download CSV** or **Download XLSX** in the **Clean Data** panel (backed by `GET /api/dataset/{session_id}/export?format=csv|xlsx`) to export the active dataset version (original or cleaned) without mutating session state.
 
-### PDF Report Export (Phase 6C)
+### PDF Report Export with Embedded Charts (Phase 6C + Embedded PNGs)
 
 - Click **Export PDF** in the **Dataset Overview** panel to generate and download a formatted PDF report via `POST /api/dataset/{session_id}/report/pdf`.
-- Reports include dataset identity (filename, version state, applied cleaning steps, UTC analysis timestamp), methodology/caveats, and **clearly separate deterministic computed findings** (Pandas overview metrics, numeric summaries, top category frequencies, and data-quality diagnostics) from **model-generated explanations** (Gemini AI Q&A pairs, tool summaries, and chart titles).
+- Up to 5 Plotly charts generated in the chat session are captured as PNG images in the browser and sent in `chart_images`, where the backend validates PNG signatures and size limits before embedding them in **Section 1: Computed Findings** (direct API callers omitting `chart_images` remain fully backward compatible).
+- Reports include dataset identity (filename, version state, applied cleaning steps, UTC analysis timestamp), methodology/caveats, and **clearly separate deterministic computed findings** (Pandas overview metrics, numeric summaries, top category frequencies, data-quality diagnostics, and embedded chart visuals) from **model-generated explanations** (Gemini AI Q&A pairs, tool summaries, and chart titles).
 
 ### Controlled Error Shape
 

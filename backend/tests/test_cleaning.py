@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -418,3 +420,110 @@ def test_api_cleaning_error_handling_404_and_400() -> None:
         apply_err = client.post(f"/api/dataset/{session_id}/cleaning/apply", json=bad_payload)
         assert apply_err.status_code == 400
         assert apply_err.json()["error"]["code"] == "TOOL_VALIDATION_ERROR"
+
+
+# ---------------------------------------------------------------------------
+# Item 5: Downloadable Cleaned Datasets (CSV / XLSX) (SRS §11)
+# ---------------------------------------------------------------------------
+
+
+def test_api_export_cleaned_dataset_csv_and_xlsx_and_invalid_format() -> None:
+    app = create_app(session_store=InMemorySessionStore(), require_auth=False)
+    client = TestClient(app)
+
+    session_id, _ = _upload_sample_csv(client)
+
+    # Apply two cleaning steps: drop duplicates (8 -> 7 rows) and fill missing revenue with median
+    r1 = client.post(f"/api/dataset/{session_id}/cleaning/apply", json={"operation": "drop_duplicates"})
+    assert r1.status_code == 200
+    r2 = client.post(
+        f"/api/dataset/{session_id}/cleaning/apply",
+        json={"operation": "fill_missing", "column": "revenue", "strategy": "median"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["quality"]["version_number"] == 2
+
+    # 1. Export CSV
+    csv_resp = client.get(f"/api/dataset/{session_id}/export?format=csv")
+    assert csv_resp.status_code == 200
+    assert csv_resp.headers["content-type"].startswith("text/csv")
+    assert csv_resp.headers["cache-control"] == "no-store"
+    assert csv_resp.headers["content-disposition"] == 'attachment; filename="sample_sales_v2.csv"'
+    exported_csv = pd.read_csv(io.BytesIO(csv_resp.content))
+    assert len(exported_csv) == 7
+    assert int(exported_csv["revenue"].isna().sum()) == 0
+
+    # 2. Export XLSX
+    xlsx_resp = client.get(f"/api/dataset/{session_id}/export?format=xlsx")
+    assert xlsx_resp.status_code == 200
+    assert (
+        xlsx_resp.headers["content-type"]
+        == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert xlsx_resp.headers["cache-control"] == "no-store"
+    assert xlsx_resp.headers["content-disposition"] == 'attachment; filename="sample_sales_v2.xlsx"'
+    exported_xlsx = pd.read_excel(io.BytesIO(xlsx_resp.content))
+    assert len(exported_xlsx) == 7
+    assert int(exported_xlsx["revenue"].isna().sum()) == 0
+    assert list(exported_xlsx.columns) == list(exported_csv.columns)
+
+    # 3. Invalid format -> 400 INVALID_EXPORT_FORMAT
+    bad_fmt = client.get(f"/api/dataset/{session_id}/export?format=parquet")
+    assert bad_fmt.status_code == 400
+    assert bad_fmt.json()["error"]["code"] == "INVALID_EXPORT_FORMAT"
+
+    # 4. Unknown session -> 404 SESSION_NOT_FOUND
+    missing_resp = client.get("/api/dataset/does-not-exist/export?format=csv")
+    assert missing_resp.status_code == 404
+    assert missing_resp.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+
+def test_api_export_cross_user_404_and_audit_log(tmp_path: Path) -> None:
+    db_path = tmp_path / "export_auth.db"
+    storage_dir = tmp_path / "sessions"
+    app = create_app(
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        storage_dir=storage_dir,
+    )
+    try:
+        client = TestClient(app)
+        reg_a = client.post("/api/auth/register", json={"username": "export_alice", "password": "StrongPassword1!"})
+        reg_b = client.post("/api/auth/register", json={"username": "export_bob", "password": "StrongPassword2!"})
+        token_a = reg_a.json()["access_token"]
+        token_b = reg_b.json()["access_token"]
+
+        csv_bytes = b"region,revenue\nNorth,100\nSouth,200\n"
+        up = client.post(
+            "/api/upload",
+            headers={"Authorization": f"Bearer {token_a}"},
+            files={"file": ("owner_data.csv", csv_bytes, "text/csv")},
+        )
+        assert up.status_code == 200
+        sid = up.json()["session_id"]
+
+        # Cross-user export is denied with 404
+        forbidden = client.get(
+            f"/api/dataset/{sid}/export?format=csv",
+            headers={"Authorization": f"Bearer {token_b}"},
+        )
+        assert forbidden.status_code == 404
+        assert forbidden.json()["error"]["code"] == "SESSION_NOT_FOUND"
+
+        # Owner export succeeds and records dataset_export audit log
+        ok_resp = client.get(
+            f"/api/dataset/{sid}/export?format=csv",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert ok_resp.status_code == 200
+        logs_resp = client.get(
+            "/api/audit-logs",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert logs_resp.status_code == 200
+        export_logs = [entry for entry in logs_resp.json()["logs"] if entry["action"] == "dataset_export"]
+        assert len(export_logs) == 1
+        assert export_logs[0]["session_id"] == sid
+        assert export_logs[0]["status"] == "ok"
+    finally:
+        if app.state.db_engine is not None:
+            app.state.db_engine.dispose()

@@ -119,6 +119,30 @@ export async function fetchAuditLogs(token) {
   });
 }
 
+export async function fetchAdminAuditLogs(token, limit = 100) {
+  return requestJson(
+    `${API_BASE_URL}/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`,
+    {
+      method: 'GET',
+      headers: buildHeaders({ Accept: 'application/json' }, token),
+    }
+  );
+}
+
+export async function fetchAdminUsers(token) {
+  return requestJson(`${API_BASE_URL}/api/admin/users`, {
+    method: 'GET',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
+export async function triggerAdminPurgeExpired(token) {
+  return requestJson(`${API_BASE_URL}/api/admin/purge-expired`, {
+    method: 'POST',
+    headers: buildHeaders({ Accept: 'application/json' }, token),
+  });
+}
+
 export async function uploadDataset(file, token = null) {
   const formData = new FormData();
   formData.append('file', file);
@@ -241,7 +265,59 @@ function extractFilenameFromDisposition(headerValue, fallback = 'datainsight_rep
   return sanitized || fallback;
 }
 
-export async function exportPdfReport(sessionId, messages = [], token = null) {
+export async function exportCleanedDataset(
+  sessionId,
+  format = 'csv',
+  token = null
+) {
+  let response;
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/dataset/${encodeURIComponent(
+        sessionId
+      )}/export?format=${encodeURIComponent(format)}`,
+      {
+        method: 'GET',
+        headers: buildHeaders(
+          {
+            Accept:
+              'text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/json',
+          },
+          token
+        ),
+      }
+    );
+  } catch {
+    throw new ApiError(
+      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      { status: 0, code: 'NETWORK_ERROR' }
+    );
+  }
+
+  if (!response.ok) {
+    const data = await parseJsonSafely(response);
+    const code = data?.error?.code || `HTTP_${response.status}`;
+    const message =
+      data?.error?.message ||
+      `Request failed with status ${response.status}. Please try again.`;
+    throw new ApiError(message, { status: response.status, code });
+  }
+
+  const blob = await response.blob();
+  const fallbackExt = format === 'xlsx' ? 'xlsx' : 'csv';
+  const filename = extractFilenameFromDisposition(
+    response.headers.get('Content-Disposition'),
+    `dataset_export.${fallbackExt}`
+  );
+  return { blob, filename };
+}
+
+export async function exportPdfReport(
+  sessionId,
+  messages = [],
+  token = null,
+  chartImages = []
+) {
   let response;
   try {
     response = await fetch(
@@ -255,7 +331,10 @@ export async function exportPdfReport(sessionId, messages = [], token = null) {
           },
           token
         ),
-        body: JSON.stringify({ messages }),
+        body: JSON.stringify({
+          messages,
+          chart_images: Array.isArray(chartImages) ? chartImages : [],
+        }),
       }
     );
   } catch {

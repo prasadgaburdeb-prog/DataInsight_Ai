@@ -10,8 +10,12 @@ normalize Unicode text safely so ``fpdf2`` never raises ``UnicodeEncodeError``.
 
 from __future__ import annotations
 
+import base64
+import binascii
 from datetime import datetime, timezone
+import io
 import re
+import struct
 from typing import Any, Sequence
 import unicodedata
 
@@ -19,6 +23,7 @@ from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
 from app.analytics.cleaning import diagnose_dataset
+from app.analytics.exceptions import ToolValidationError
 from app.analytics.profiling import build_dataset_overview
 from app.analytics.serialization import sanitize_for_json
 from app.analytics.tools import get_category_frequencies, get_numeric_summary
@@ -28,6 +33,10 @@ MAX_NUMERIC_COLUMNS = 15
 MAX_CATEGORICAL_COLUMNS = 5
 MAX_CATEGORY_TOP_N = 5
 MAX_CHAT_ENTRIES = 50
+MAX_REPORT_CHARTS = 5
+MAX_CHART_PNG_BYTES = 1_500_000
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_DATA_URL_PREFIX = "data:image/png;base64,"
 
 _UNICODE_REPLACEMENTS: dict[str, str] = {
     "\u2018": "'",   # left single quote
@@ -98,6 +107,77 @@ def _extract_attr_or_key(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, dict):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+def _decode_and_validate_png(raw_b64: str) -> bytes:
+    """Strictly validate base64 encoding, PNG magic bytes, and size cap."""
+    if not isinstance(raw_b64, str):
+        raise ToolValidationError(
+            "Chart image payload must be a base64-encoded PNG string.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    payload = raw_b64.strip()
+    if payload.lower().startswith(_PNG_DATA_URL_PREFIX):
+        payload = payload[len(_PNG_DATA_URL_PREFIX) :].strip()
+    if not payload:
+        raise ToolValidationError(
+            "Chart image payload cannot be empty.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    # Reject obviously oversized base64 strings before decoding
+    max_b64_len = (MAX_CHART_PNG_BYTES * 4) // 3 + 16
+    if len(payload) > max_b64_len:
+        raise ToolValidationError(
+            f"Chart image exceeds the maximum allowed size of {MAX_CHART_PNG_BYTES} bytes.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    try:
+        png_bytes = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ToolValidationError(
+            "Chart image is not valid base64 data.",
+            error_code="INVALID_CHART_IMAGE",
+        ) from exc
+
+    if len(png_bytes) > MAX_CHART_PNG_BYTES:
+        raise ToolValidationError(
+            f"Chart image exceeds the maximum allowed size of {MAX_CHART_PNG_BYTES} bytes.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    if not png_bytes.startswith(_PNG_SIGNATURE):
+        raise ToolValidationError(
+            "Chart image must be a valid PNG file.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    return png_bytes
+
+
+def _normalize_chart_images(chart_images: Sequence[Any] | None) -> list[dict[str, Any]]:
+    if not chart_images:
+        return []
+    items = list(chart_images)
+    if len(items) > MAX_REPORT_CHARTS:
+        raise ToolValidationError(
+            f"At most {MAX_REPORT_CHARTS} chart images may be embedded in a PDF report.",
+            error_code="INVALID_CHART_IMAGE",
+        )
+    normalized: list[dict[str, Any]] = []
+    for idx, item in enumerate(items, start=1):
+        raw_title = str(_extract_attr_or_key(item, "title", "") or "").strip()
+        title = raw_title or f"Computed Visualization {idx}"
+        raw_b64 = _extract_attr_or_key(item, "png_base64", "")
+        png_bytes = _decode_and_validate_png(raw_b64)
+        normalized.append({"title": title, "png_bytes": png_bytes})
+    return normalized
+
+
+def _parse_png_dimensions(png_bytes: bytes) -> tuple[int, int] | None:
+    """Read width and height from a PNG IHDR chunk if present."""
+    if len(png_bytes) >= 24 and png_bytes[12:16] == b"IHDR":
+        width, height = struct.unpack(">II", png_bytes[16:24])
+        if width > 0 and height > 0:
+            return int(width), int(height)
+    return None
 
 
 def _normalize_chat_entries(chat_entries: Sequence[Any] | None) -> list[dict[str, Any]]:
@@ -424,8 +504,12 @@ class _DataInsightPDF(FPDF):
         self.ln(2)
 
 
-def render_pdf_report(context: dict[str, Any]) -> bytes:
+def render_pdf_report(
+    context: dict[str, Any],
+    chart_images: Sequence[Any] | None = None,
+) -> bytes:
     """Render a structured report context dictionary into PDF bytes using fpdf2."""
+    validated_charts = _normalize_chart_images(chart_images)
     identity = context.get("dataset_identity", {})
     findings = context.get("computed_findings", {})
     overview = findings.get("overview", {})
@@ -675,6 +759,40 @@ def render_pdf_report(context: dict[str, Any]) -> bytes:
             )
         pdf.ln(1)
 
+    # 1.5 Computed Visualizations (Embedded Chart PNGs)
+    if validated_charts:
+        pdf.subheading("1.5 Computed Visualizations")
+        usable_width = pdf.epw
+        max_img_height = 140.0
+        for idx, chart in enumerate(validated_charts, start=1):
+            png_bytes: bytes = chart["png_bytes"]
+            dims = _parse_png_dimensions(png_bytes)
+            if dims is not None:
+                img_w, img_h = dims
+                est_height = usable_width * (img_h / img_w)
+                if est_height > max_img_height:
+                    render_width = max_img_height * (img_w / img_h)
+                    est_height = max_img_height
+                else:
+                    render_width = usable_width
+            else:
+                render_width = usable_width
+                est_height = usable_width * 0.55
+
+            if pdf.get_y() + est_height + 14 > pdf.h - pdf.b_margin:
+                pdf.add_page()
+
+            caption = sanitize_pdf_text(f"Figure {idx}: {chart['title']}", max_length=140)
+            pdf.body_text(caption, bold=True, size=8.5)
+            try:
+                pdf.image(io.BytesIO(png_bytes), x=pdf.l_margin, w=render_width)
+            except Exception as exc:
+                raise ToolValidationError(
+                    "Chart image could not be decoded as a valid PNG.",
+                    error_code="INVALID_CHART_IMAGE",
+                ) from exc
+            pdf.ln(3)
+
     # ------------------------------------------------------------------
     # Section 2: Model-Generated Explanations (Gemini AI)
     # ------------------------------------------------------------------
@@ -758,7 +876,8 @@ def render_pdf_report(context: dict[str, Any]) -> bytes:
 def generate_pdf_report(
     session: DatasetSession,
     chat_entries: Sequence[Any] | None = None,
+    chart_images: Sequence[Any] | None = None,
 ) -> bytes:
     """Build report context and render a PDF report for ``session``."""
     context = build_report_context(session, chat_entries)
-    return render_pdf_report(context)
+    return render_pdf_report(context, chart_images=chart_images)
