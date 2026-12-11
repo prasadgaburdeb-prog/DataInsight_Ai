@@ -76,6 +76,7 @@ export default function App() {
   const [overview, setOverview] = useState(null);
   const [messages, setMessages] = useState([]);
   const [activeSidebarTab, setActiveSidebarTab] = useState('overview');
+  const [mobileView, setMobileView] = useState('dataset');
 
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -97,6 +98,7 @@ export default function App() {
     setOverview(null);
     setMessages([]);
     setActiveSidebarTab('overview');
+    setMobileView('dataset');
     setUploadError('');
     setChatError('');
     setExportError('');
@@ -376,28 +378,78 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <div className="app-header-brand">
-          <h1>DataInsight AI</h1>
-          <p className="app-tagline">
-            Grounded tabular data analysis powered by Gemini &amp; deterministic Pandas tools
-          </p>
-        </div>
-
-        {authToken && (
-          <div className="header-user">
-            <span className="badge user-badge" title="Signed-in account">
-              {currentUser?.username || 'Signed in'}
-            </span>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={handleSignOut}
-              disabled={isSigningOut || isUploading || isSending || isExportingPdf}
-            >
-              {isSigningOut ? 'Signing Out...' : 'Sign Out'}
-            </button>
+        <div className="app-header-inner">
+          <div className="app-header-brand">
+            <div className="brand-mark" aria-hidden="true">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M3 3v18h18" />
+                <path d="M7 15l4-4 4 3 5-7" />
+              </svg>
+            </div>
+            <div className="brand-text">
+              <h1>DataInsight AI</h1>
+              <p className="app-tagline">
+                Grounded tabular data analysis powered by Gemini &amp; deterministic Pandas tools
+              </p>
+            </div>
           </div>
-        )}
+
+          {authToken && (
+            <div className="header-user">
+              <span className="badge user-badge" title="Signed-in account">
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M4 20c0-4 3.6-6 8-6s8 2 8 6" />
+                </svg>
+                <span className="user-badge-name">
+                  {currentUser?.username || 'Signed in'}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="btn btn--secondary btn--sm"
+                onClick={handleSignOut}
+                disabled={isSigningOut || isUploading || isSending || isExportingPdf}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
+                <span>{isSigningOut ? 'Signing Out...' : 'Sign Out'}</span>
+              </button>
+            </div>
+          )}
+        </div>
       </header>
 
       {!authToken ? (
@@ -405,182 +457,294 @@ export default function App() {
           <AuthPanel onAuthSuccess={handleAuthSuccess} notice={authNotice} />
         </main>
       ) : (
-        <main className="app-main">
-          <aside className="sidebar">
-            {!sessionId ? (
-              <div className="sidebar-stack">
-                <UploadPanel
-                  onUpload={handleUpload}
-                  isUploading={isUploading}
-                  error={uploadError}
-                />
-
-                <section
-                  className="panel saved-sessions-panel"
-                  aria-label="Saved sessions"
+        <>
+          <nav
+            className="mobile-switcher"
+            role="tablist"
+            aria-label="Mobile workspace view"
+          >
+            <div className="mobile-switcher-track">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileView === 'dataset'}
+                className={`mobile-switcher-btn ${
+                  mobileView === 'dataset' ? 'mobile-switcher-btn--active' : ''
+                }`}
+                onClick={() => setMobileView('dataset')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  <div className="panel-header">
-                    <h2>Saved Sessions</h2>
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18" />
+                  <path d="M9 21V9" />
+                </svg>
+                <span>Dataset</span>
+                {sessionId && <span className="switcher-dot" aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileView === 'chat'}
+                className={`mobile-switcher-btn ${
+                  mobileView === 'chat' ? 'mobile-switcher-btn--active' : ''
+                }`}
+                onClick={() => setMobileView('chat')}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+                <span>Chat</span>
+                {messages.length > 0 && (
+                  <span className="switcher-count">{messages.length}</span>
+                )}
+              </button>
+            </div>
+          </nav>
+
+          <main className="app-main">
+            <aside
+              className={`sidebar ${
+                mobileView !== 'dataset' ? 'mobile-hidden' : ''
+              }`}
+            >
+              {!sessionId ? (
+                <div className="sidebar-stack">
+                  <UploadPanel
+                    onUpload={handleUpload}
+                    isUploading={isUploading}
+                    error={uploadError}
+                  />
+
+                  <section
+                    className="panel saved-sessions-panel"
+                    aria-label="Saved sessions"
+                  >
+                    <div className="panel-header">
+                      <div className="panel-title-with-icon">
+                        <h2>Saved Sessions</h2>
+                        {savedSessions.length > 0 && (
+                          <span className="count-pill">{savedSessions.length}</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--sm"
+                        onClick={() => loadSavedSessions(authToken)}
+                        disabled={isLoadingSessions || isSessionBusy || isUploading}
+                      >
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className={isLoadingSessions ? 'icon-spin' : ''}
+                          aria-hidden="true"
+                        >
+                          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                          <polyline points="21 3 21 9 15 9" />
+                        </svg>
+                        <span>{isLoadingSessions ? 'Refreshing...' : 'Refresh'}</span>
+                      </button>
+                    </div>
+
+                    {sessionsError && (
+                      <div className="alert alert--error sessions-alert" role="alert">
+                        {sessionsError}
+                      </div>
+                    )}
+
+                    {isLoadingSessions && savedSessions.length === 0 ? (
+                      <p className="cleaning-muted">Loading saved sessions...</p>
+                    ) : savedSessions.length === 0 ? (
+                      <div className="empty-state-box">
+                        <p className="cleaning-muted">
+                          No saved sessions yet. Upload a CSV or XLSX file to create one.
+                        </p>
+                      </div>
+                    ) : (
+                      <ul className="saved-sessions-list">
+                        {savedSessions.map((session) => {
+                          const isOpening = openingSessionId === session.session_id;
+                          const isDeleting = deletingSessionId === session.session_id;
+                          const versionText =
+                            session.version_number > 0
+                              ? `v${session.version_number}`
+                              : 'Original';
+                          const createdLabel = formatSessionTimestamp(
+                            session.created_at
+                          );
+
+                          return (
+                            <li
+                              key={session.session_id}
+                              className="saved-session-item"
+                            >
+                              <div className="saved-session-info">
+                                <div className="saved-session-header">
+                                  <span className="saved-session-title-row">
+                                    <svg
+                                      width="15"
+                                      height="15"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="2"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className="saved-session-icon"
+                                      aria-hidden="true"
+                                    >
+                                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                      <polyline points="14 2 14 8 20 8" />
+                                    </svg>
+                                    <span
+                                      className="saved-session-name"
+                                      title={session.filename}
+                                    >
+                                      {session.filename}
+                                    </span>
+                                  </span>
+                                  <span
+                                    className={`badge ${
+                                      session.version_number > 0
+                                        ? 'badge--modified'
+                                        : 'badge--original'
+                                    }`}
+                                  >
+                                    {versionText}
+                                  </span>
+                                </div>
+                                <div className="saved-session-meta">
+                                  <span className="tabular-nums">
+                                    {Number(session.row_count || 0).toLocaleString()} rows
+                                    {' · '}
+                                    {Number(session.column_count || 0).toLocaleString()} cols
+                                  </span>
+                                  {createdLabel && <span>Saved {createdLabel}</span>}
+                                </div>
+                              </div>
+
+                              <div className="saved-session-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn--primary btn--sm"
+                                  onClick={() => handleOpenSession(session)}
+                                  disabled={isSessionBusy || isUploading}
+                                >
+                                  {isOpening ? 'Opening...' : 'Open'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn--danger btn--sm"
+                                  onClick={() => handleDeleteSession(session)}
+                                  disabled={isSessionBusy || isUploading}
+                                >
+                                  {isDeleting ? 'Deleting...' : 'Delete'}
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </section>
+                </div>
+              ) : (
+                <div className="sidebar-stack">
+                  <div
+                    className="sidebar-tabs"
+                    role="tablist"
+                    aria-label="Dataset workspace tabs"
+                  >
                     <button
                       type="button"
-                      className="btn btn--secondary btn--sm"
-                      onClick={() => loadSavedSessions(authToken)}
-                      disabled={isLoadingSessions || isSessionBusy || isUploading}
+                      role="tab"
+                      aria-selected={activeSidebarTab === 'overview'}
+                      className={`sidebar-tab ${
+                        activeSidebarTab === 'overview' ? 'sidebar-tab--active' : ''
+                      }`}
+                      onClick={() => setActiveSidebarTab('overview')}
                     >
-                      {isLoadingSessions ? 'Refreshing...' : 'Refresh'}
+                      Overview
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeSidebarTab === 'clean'}
+                      className={`sidebar-tab ${
+                        activeSidebarTab === 'clean' ? 'sidebar-tab--active' : ''
+                      }`}
+                      onClick={() => setActiveSidebarTab('clean')}
+                    >
+                      Clean Data
                     </button>
                   </div>
 
-                  {sessionsError && (
-                    <div className="alert alert--error sessions-alert" role="alert">
-                      {sessionsError}
-                    </div>
-                  )}
-
-                  {isLoadingSessions && savedSessions.length === 0 ? (
-                    <p className="cleaning-muted">Loading saved sessions...</p>
-                  ) : savedSessions.length === 0 ? (
-                    <p className="cleaning-muted">
-                      No saved sessions yet. Upload a CSV or XLSX file to create one.
-                    </p>
+                  {activeSidebarTab === 'overview' ? (
+                    <DatasetOverview
+                      filename={filename}
+                      overview={overview}
+                      onReset={handleReset}
+                      onExportPdf={handleExportPdf}
+                      isExportingPdf={isExportingPdf}
+                      exportError={exportError}
+                      disabled={isSending}
+                    />
                   ) : (
-                    <ul className="saved-sessions-list">
-                      {savedSessions.map((session) => {
-                        const isOpening = openingSessionId === session.session_id;
-                        const isDeleting = deletingSessionId === session.session_id;
-                        const versionText =
-                          session.version_number > 0
-                            ? `v${session.version_number}`
-                            : 'Original';
-                        const createdLabel = formatSessionTimestamp(
-                          session.created_at
-                        );
-
-                        return (
-                          <li
-                            key={session.session_id}
-                            className="saved-session-item"
-                          >
-                            <div className="saved-session-info">
-                              <div className="saved-session-header">
-                                <span
-                                  className="saved-session-name"
-                                  title={session.filename}
-                                >
-                                  {session.filename}
-                                </span>
-                                <span
-                                  className={`badge ${
-                                    session.version_number > 0
-                                      ? 'badge--modified'
-                                      : 'badge--original'
-                                  }`}
-                                >
-                                  {versionText}
-                                </span>
-                              </div>
-                              <div className="saved-session-meta">
-                                <span>
-                                  {Number(session.row_count || 0).toLocaleString()} rows
-                                  {' · '}
-                                  {Number(session.column_count || 0).toLocaleString()} cols
-                                </span>
-                                {createdLabel && <span>Saved {createdLabel}</span>}
-                              </div>
-                            </div>
-
-                            <div className="saved-session-actions">
-                              <button
-                                type="button"
-                                className="btn btn--primary btn--sm"
-                                onClick={() => handleOpenSession(session)}
-                                disabled={isSessionBusy || isUploading}
-                              >
-                                {isOpening ? 'Opening...' : 'Open'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn--danger btn--sm"
-                                onClick={() => handleDeleteSession(session)}
-                                disabled={isSessionBusy || isUploading}
-                              >
-                                {isDeleting ? 'Deleting...' : 'Delete'}
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                    <CleaningPanel
+                      sessionId={sessionId}
+                      authToken={authToken}
+                      onAuthExpired={handleAuthExpired}
+                      filename={filename}
+                      overview={overview}
+                      onOverviewChange={setOverview}
+                      disabled={isSending}
+                    />
                   )}
-                </section>
-              </div>
-            ) : (
-              <div className="sidebar-stack">
-                <div
-                  className="sidebar-tabs"
-                  role="tablist"
-                  aria-label="Dataset workspace tabs"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeSidebarTab === 'overview'}
-                    className={`sidebar-tab ${
-                      activeSidebarTab === 'overview' ? 'sidebar-tab--active' : ''
-                    }`}
-                    onClick={() => setActiveSidebarTab('overview')}
-                  >
-                    Overview
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeSidebarTab === 'clean'}
-                    className={`sidebar-tab ${
-                      activeSidebarTab === 'clean' ? 'sidebar-tab--active' : ''
-                    }`}
-                    onClick={() => setActiveSidebarTab('clean')}
-                  >
-                    Clean Data
-                  </button>
                 </div>
+              )}
+            </aside>
 
-                {activeSidebarTab === 'overview' ? (
-                  <DatasetOverview
-                    filename={filename}
-                    overview={overview}
-                    onReset={handleReset}
-                    onExportPdf={handleExportPdf}
-                    isExportingPdf={isExportingPdf}
-                    exportError={exportError}
-                    disabled={isSending}
-                  />
-                ) : (
-                  <CleaningPanel
-                    sessionId={sessionId}
-                    authToken={authToken}
-                    onAuthExpired={handleAuthExpired}
-                    filename={filename}
-                    overview={overview}
-                    onOverviewChange={setOverview}
-                    disabled={isSending}
-                  />
-                )}
-              </div>
-            )}
-          </aside>
-
-          <div className="workspace">
-            <ChatPanel
-              sessionId={sessionId}
-              overview={overview}
-              messages={messages}
-              isSending={isSending}
-              error={chatError}
-              onSendQuestion={handleSendQuestion}
-            />
-          </div>
-        </main>
+            <div
+              className={`workspace ${
+                mobileView !== 'chat' ? 'mobile-hidden' : ''
+              }`}
+            >
+              <ChatPanel
+                sessionId={sessionId}
+                overview={overview}
+                messages={messages}
+                isSending={isSending}
+                error={chatError}
+                onSendQuestion={handleSendQuestion}
+              />
+            </div>
+          </main>
+        </>
       )}
     </div>
   );

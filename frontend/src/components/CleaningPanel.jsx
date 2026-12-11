@@ -51,7 +51,17 @@ export default function CleaningPanel({
   const [fillValue, setFillValue] = useState('');
   const [preview, setPreview] = useState(null);
 
+  const [openGroups, setOpenGroups] = useState({
+    missing: true,
+    outliers: true,
+    types: true,
+  });
+
   const actionInFlightRef = useRef(false);
+
+  const toggleGroup = (key) => {
+    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const allColumns = useMemo(() => overview?.columns || [], [overview]);
   const numericColumns = useMemo(() => overview?.numeric_columns || [], [overview]);
@@ -296,6 +306,7 @@ export default function CleaningPanel({
     ? `v${quality.version_number}`
     : 'Original';
 
+  const duplicateCount = quality?.duplicate_row_count ?? 0;
   const missingValues = quality?.missing_values || [];
   const outliers = quality?.outliers || [];
   const inconsistentTypes = quality?.inconsistent_types || [];
@@ -333,72 +344,209 @@ export default function CleaningPanel({
           <div className="cleaning-section">
             <h3>Detected Issues</h3>
             <div className="quality-grid">
-              <div className="quality-card">
+              <div
+                className={`quality-card ${
+                  duplicateCount > 0 ? 'quality-card--warn' : 'quality-card--ok'
+                }`}
+              >
                 <span className="stat-label">Duplicate Rows</span>
-                <span className="quality-value">
-                  {formatNumber(quality?.duplicate_row_count ?? 0)}
+                <span className="quality-value tabular-nums">
+                  {formatNumber(duplicateCount)}
                 </span>
               </div>
-              <div className="quality-card">
+              <div
+                className={`quality-card ${
+                  missingValues.length > 0
+                    ? 'quality-card--warn'
+                    : 'quality-card--ok'
+                }`}
+              >
                 <span className="stat-label">Cols w/ Nulls</span>
-                <span className="quality-value">{missingValues.length}</span>
+                <span className="quality-value tabular-nums">
+                  {missingValues.length}
+                </span>
               </div>
-              <div className="quality-card">
+              <div
+                className={`quality-card ${
+                  outliers.length > 0 ? 'quality-card--warn' : 'quality-card--ok'
+                }`}
+              >
                 <span className="stat-label">Outlier Cols</span>
-                <span className="quality-value">{outliers.length}</span>
+                <span className="quality-value tabular-nums">
+                  {outliers.length}
+                </span>
               </div>
-              <div className="quality-card">
+              <div
+                className={`quality-card ${
+                  inconsistentTypes.length > 0
+                    ? 'quality-card--warn'
+                    : 'quality-card--ok'
+                }`}
+              >
                 <span className="stat-label">Type Issues</span>
-                <span className="quality-value">{inconsistentTypes.length}</span>
+                <span className="quality-value tabular-nums">
+                  {inconsistentTypes.length}
+                </span>
               </div>
             </div>
 
             {missingValues.length > 0 && (
               <div className="quality-group">
-                <p className="quality-group-title">Missing Values</p>
-                <ul className="quality-list">
-                  {missingValues.map((item) => (
-                    <li key={item.column}>
-                      <strong>{item.column}</strong>: {formatNumber(item.null_count)}{' '}
-                      ({item.null_percentage}%)
-                    </li>
-                  ))}
-                </ul>
+                <button
+                  type="button"
+                  className="quality-group-toggle"
+                  onClick={() => toggleGroup('missing')}
+                  aria-expanded={openGroups.missing}
+                >
+                  <span className="quality-group-title">
+                    Missing Values
+                    <span className="count-pill count-pill--warning">
+                      {missingValues.length}
+                    </span>
+                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={`chevron-icon ${
+                      openGroups.missing ? 'chevron-icon--open' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                {openGroups.missing && (
+                  <ul className="quality-list">
+                    {missingValues.map((item) => (
+                      <li key={item.column}>
+                        <strong>{item.column}</strong>:{' '}
+                        <span className="tabular-nums">
+                          {formatNumber(item.null_count)} ({item.null_percentage}%)
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
             {outliers.length > 0 && (
               <div className="quality-group">
-                <p className="quality-group-title">Numeric Outliers (IQR)</p>
-                <ul className="quality-list">
-                  {outliers.map((item) => (
-                    <li key={item.column}>
-                      <strong>{item.column}</strong>: {formatNumber(item.outlier_count)}{' '}
-                      outside [{item.lower_bound}, {item.upper_bound}]
-                    </li>
-                  ))}
-                </ul>
+                <button
+                  type="button"
+                  className="quality-group-toggle"
+                  onClick={() => toggleGroup('outliers')}
+                  aria-expanded={openGroups.outliers}
+                >
+                  <span className="quality-group-title">
+                    Numeric Outliers (IQR)
+                    <span className="count-pill count-pill--warning">
+                      {outliers.length}
+                    </span>
+                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={`chevron-icon ${
+                      openGroups.outliers ? 'chevron-icon--open' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                {openGroups.outliers && (
+                  <ul className="quality-list">
+                    {outliers.map((item) => (
+                      <li key={item.column}>
+                        <strong>{item.column}</strong>:{' '}
+                        <span className="tabular-nums">
+                          {formatNumber(item.outlier_count)} outside [
+                          {item.lower_bound}, {item.upper_bound}]
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
             {inconsistentTypes.length > 0 && (
               <div className="quality-group">
-                <p className="quality-group-title">Inconsistent Types</p>
-                <ul className="quality-list">
-                  {inconsistentTypes.map((item) => (
-                    <li key={item.column}>
-                      <strong>{item.column}</strong>: {item.details}
-                    </li>
-                  ))}
-                </ul>
+                <button
+                  type="button"
+                  className="quality-group-toggle"
+                  onClick={() => toggleGroup('types')}
+                  aria-expanded={openGroups.types}
+                >
+                  <span className="quality-group-title">
+                    Inconsistent Types
+                    <span className="count-pill count-pill--warning">
+                      {inconsistentTypes.length}
+                    </span>
+                  </span>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={`chevron-icon ${
+                      openGroups.types ? 'chevron-icon--open' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
+                </button>
+                {openGroups.types && (
+                  <ul className="quality-list">
+                    {inconsistentTypes.map((item) => (
+                      <li key={item.column}>
+                        <strong>{item.column}</strong>: {item.details}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
 
             {missingValues.length === 0 &&
               outliers.length === 0 &&
               inconsistentTypes.length === 0 &&
-              (quality?.duplicate_row_count ?? 0) === 0 && (
-                <p className="cleaning-muted">No data-quality issues detected.</p>
+              duplicateCount === 0 && (
+                <div className="quality-clean-banner">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                    <polyline points="22 4 12 14.01 9 11.01" />
+                  </svg>
+                  <span>No data-quality issues detected.</span>
+                </div>
               )}
           </div>
 
@@ -552,30 +700,38 @@ export default function CleaningPanel({
 
           {preview && (
             <div className="preview-card" role="region" aria-label="Cleaning preview">
-              <p className="preview-title">Preview (not yet applied)</p>
+              <div className="preview-card-header">
+                <p className="preview-title">Preview (not yet applied)</p>
+                <div className="preview-diff-badges">
+                  <span className="diff-badge tabular-nums">
+                    {formatNumber(preview.rows_affected)} rows
+                  </span>
+                  <span className="diff-badge tabular-nums">
+                    {formatNumber(preview.cells_affected)} cells
+                  </span>
+                </div>
+              </div>
               <p className="preview-desc">{preview.description}</p>
-              <dl className="preview-metrics">
+              <dl className="preview-metrics tabular-nums">
                 <div>
                   <dt>Rows</dt>
                   <dd>
                     {formatNumber(preview.before_row_count)} →{' '}
-                    {formatNumber(preview.after_row_count)} (
-                    {formatNumber(preview.rows_affected)} affected)
+                    <strong>{formatNumber(preview.after_row_count)}</strong>
                   </dd>
                 </div>
                 <div>
                   <dt>Missing Cells</dt>
                   <dd>
                     {formatNumber(preview.before_null_total)} →{' '}
-                    {formatNumber(preview.after_null_total)} (
-                    {formatNumber(preview.cells_affected)} cells affected)
+                    <strong>{formatNumber(preview.after_null_total)}</strong>
                   </dd>
                 </div>
                 <div>
                   <dt>Duplicate Rows</dt>
                   <dd>
                     {formatNumber(preview.before_duplicate_rows)} →{' '}
-                    {formatNumber(preview.after_duplicate_rows)}
+                    <strong>{formatNumber(preview.after_duplicate_rows)}</strong>
                   </dd>
                 </div>
               </dl>
@@ -609,7 +765,21 @@ export default function CleaningPanel({
               onClick={handleUndo}
               disabled={controlsDisabled || !quality?.can_undo}
             >
-              Undo Last
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="9 14 4 9 9 4" />
+                <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+              </svg>
+              <span>Undo Last</span>
             </button>
             <button
               type="button"
@@ -617,16 +787,33 @@ export default function CleaningPanel({
               onClick={handleResetToOriginal}
               disabled={controlsDisabled || !quality?.is_modified}
             >
-              Reset to Original
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <polyline points="3 3 3 8 8 8" />
+              </svg>
+              <span>Reset to Original</span>
             </button>
           </div>
 
           {appliedSteps.length > 0 && (
-            <div className="cleaning-section">
+            <div className="cleaning-section applied-steps-section">
               <h3>Applied Steps ({appliedSteps.length})</h3>
-              <ol className="applied-steps-list">
+              <ol className="applied-steps-timeline">
                 {appliedSteps.map((step, idx) => (
-                  <li key={`${idx}-${step}`}>{step}</li>
+                  <li key={`${idx}-${step}`} className="timeline-step">
+                    <span className="timeline-index tabular-nums">{idx + 1}</span>
+                    <span className="timeline-text">{step}</span>
+                  </li>
                 ))}
               </ol>
             </div>

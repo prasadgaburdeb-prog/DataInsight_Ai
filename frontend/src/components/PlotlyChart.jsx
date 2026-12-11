@@ -56,7 +56,16 @@ export default function PlotlyChart({ chart }) {
   }
 
   return (
-    <div className="chart-card" role="figure" aria-label={chart.title || 'Data chart'}>
+    <div
+      className="chart-card"
+      role="figure"
+      aria-label={chart.title || 'Data chart'}
+    >
+      {chart.title && (
+        <div className="chart-card-header">
+          <span className="chart-card-title">{chart.title}</span>
+        </div>
+      )}
       <div ref={containerRef} className="chart-canvas" />
       {Array.isArray(chart.notes) && chart.notes.length > 0 && (
         <ul className="chart-notes">

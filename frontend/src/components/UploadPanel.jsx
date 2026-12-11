@@ -92,14 +92,58 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
           className="sr-only"
           aria-label="Choose CSV or XLSX file"
         />
+
+        <div className="dropzone-icon" aria-hidden="true">
+          {isUploading ? (
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="icon-spin"
+            >
+              <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+            </svg>
+          ) : (
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+          )}
+        </div>
+
         <p className="dropzone-title">
-          {isUploading ? 'Uploading and profiling dataset...' : 'Drop a CSV or XLSX file here'}
+          {isUploading
+            ? 'Uploading and profiling dataset...'
+            : isDragging
+            ? 'Release to upload dataset'
+            : 'Drop a CSV or XLSX file here'}
         </p>
         <p className="dropzone-subtitle">
           {isUploading
             ? 'Validating format, headers, dimensions, and column types.'
-            : 'or click to browse from your computer (up to 10 MB, 500,000 rows, 100 columns)'}
+            : 'or click to browse from your device (up to 500k rows, 100 columns)'}
         </p>
+
+        <div className="dropzone-badges" aria-hidden="true">
+          <span className="format-pill">.CSV</span>
+          <span className="format-pill">.XLSX</span>
+          <span className="format-pill">Max 10 MB</span>
+        </div>
       </div>
 
       {displayError && (
