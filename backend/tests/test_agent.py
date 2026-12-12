@@ -233,8 +233,10 @@ def test_bounded_tool_call_limit_prevents_infinite_loop() -> None:
 
     assert len(res.tool_summary) == 2
     assert len(fake_client.models.calls) == 3
-    # Final synthesis turn must have tools disabled
-    assert fake_client.models.calls[2]["config"].tools is None
+    # Final synthesis turn keeps tools declared for valid history, with FunctionCallingMode.NONE
+    final_cfg = fake_client.models.calls[2]["config"]
+    assert final_cfg.tools is not None
+    assert final_cfg.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.NONE
     assert "verified results" in res.answer
 
 
@@ -347,4 +349,23 @@ def test_generate_chart_tool_attaches_deterministic_spec_without_llm_json() -> N
     assert fn_resp["ok"] is True
     assert "data" not in fn_resp["result"]
     assert fn_resp["result"]["grand_total"] == pytest.approx(80.0)
+
+
+def test_empty_synthesis_text_falls_back_to_deterministic_tool_summary() -> None:
+    df = _fixture_df()
+    empty_resp = SimpleNamespace(candidates=[SimpleNamespace(content=types.Content(role="model", parts=[]))], text="")
+    fake_client = FakeGenAIClient(
+        [
+            _fc_response([("get_category_frequencies", {"column": "category", "top_n": 5})]),
+            empty_resp,
+        ]
+    )
+
+    agent = DataAnalysisAgent(config=_make_config(max_tool_calls=1), client=fake_client)
+    res = agent.analyze(df, "Count categories")
+
+    assert "Category counts for 'category'" in res.answer
+    assert "Alpha: 2" in res.answer
+    assert "Beta: 2" in res.answer
+
 

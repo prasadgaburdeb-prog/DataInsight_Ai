@@ -19,6 +19,7 @@ from app.analytics.tools import (
     MAX_TOP_N,
     get_category_frequencies,
     get_grouped_sum,
+    resolve_column_name,
 )
 
 ALLOWED_CHART_TYPES: frozenset[str] = frozenset({"bar", "line", "scatter", "histogram"})
@@ -37,23 +38,18 @@ def _clean_text(value: str, max_len: int = MAX_TITLE_LENGTH) -> str:
     return cleaned[:max_len]
 
 
-def _validate_column_exists(df: pd.DataFrame, column: str, role: str) -> None:
-    if not isinstance(column, str) or not column.strip():
-        raise ToolValidationError(f"A non-empty {role} must be provided.")
-    if column not in df.columns:
-        available = ", ".join(str(c) for c in df.columns)
-        raise ToolValidationError(
-            f"Column '{column}' does not exist in the dataset. Available columns: {available}."
-        )
+def _validate_column_exists(df: pd.DataFrame, column: str, role: str) -> str:
+    return resolve_column_name(df, column, role=role)
 
 
-def _validate_numeric_column(df: pd.DataFrame, column: str, role: str) -> None:
-    _validate_column_exists(df, column, role)
-    series = df[column]
+def _validate_numeric_column(df: pd.DataFrame, column: str, role: str) -> str:
+    resolved = resolve_column_name(df, column, role=role)
+    series = df[resolved]
     if pd.api.types.is_bool_dtype(series) or not pd.api.types.is_numeric_dtype(series):
         raise ToolValidationError(
-            f"Column '{column}' has dtype '{series.dtype}' and is not numeric."
+            f"Column '{resolved}' has dtype '{series.dtype}' and is not numeric."
         )
+    return resolved
 
 
 def _validate_int_range(value: int, name: str, minimum: int, maximum: int) -> int:
@@ -187,7 +183,7 @@ def _build_histogram_chart(
     nbins: int,
     title: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    _validate_numeric_column(df, x_column, "x_column")
+    x_column = _validate_numeric_column(df, x_column, "x_column")
     valid_bins = _validate_int_range(nbins, "nbins", MIN_HIST_BINS, MAX_HIST_BINS)
 
     series = df[x_column]
@@ -263,10 +259,10 @@ def _build_line_chart(
     y_column: str | None,
     title: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    _validate_column_exists(df, x_column, "x_column")
+    x_column = _validate_column_exists(df, x_column, "x_column")
     if not y_column:
         raise ToolValidationError("A numeric 'y_column' is required for a line chart.")
-    _validate_numeric_column(df, y_column, "y_column")
+    y_column = _validate_numeric_column(df, y_column, "y_column")
 
     work = pd.DataFrame({"__x__": df[x_column].copy(), "__y__": df[y_column].copy()})
     before_rows = len(work)
@@ -364,10 +360,10 @@ def _build_scatter_chart(
     y_column: str | None,
     title: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    _validate_numeric_column(df, x_column, "x_column")
+    x_column = _validate_numeric_column(df, x_column, "x_column")
     if not y_column:
         raise ToolValidationError("A numeric 'y_column' is required for a scatter plot.")
-    _validate_numeric_column(df, y_column, "y_column")
+    y_column = _validate_numeric_column(df, y_column, "y_column")
 
     work = pd.DataFrame({"__x__": df[x_column].copy(), "__y__": df[y_column].copy()})
     before_rows = len(work)

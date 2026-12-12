@@ -6,6 +6,7 @@ JSON-serializable dictionaries with no NaN, NaT, or non-finite values.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import numpy as np
@@ -18,23 +19,63 @@ from app.analytics.serialization import sanitize_for_json, sanitize_scalar
 MAX_TOP_N = 100
 
 
-def _validate_column_exists(df: pd.DataFrame, column: str, role: str = "column") -> None:
+_SMART_PUNCT_TABLE = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u00a0": " ",
+    }
+)
+
+
+def _normalize_column_key(name: str) -> str:
+    """Normalize whitespace, smart punctuation, and case for unambiguous lookup."""
+    normalized = name.translate(_SMART_PUNCT_TABLE)
+    normalized = re.sub(r"\s+", " ", normalized).strip().lower()
+    return normalized
+
+
+def resolve_column_name(df: pd.DataFrame, column: str, role: str = "column") -> str:
+    """Resolve a requested column name deterministically.
+
+    1. Exact match against ``df.columns``.
+    2. Unambiguous normalized match (collapsed whitespace/newlines, smart quotes, case).
+    3. Raises ``ToolValidationError`` if missing or ambiguous (never guesses).
+    """
     if not isinstance(column, str) or not column.strip():
         raise ToolValidationError(f"A non-empty {role} name must be provided.")
-    if column not in df.columns:
-        available = ", ".join(str(c) for c in df.columns)
+    if column in df.columns:
+        return column
+
+    target = _normalize_column_key(column)
+    matches = [col for col in df.columns if _normalize_column_key(str(col)) == target]
+    if len(matches) == 1:
+        return str(matches[0])
+
+    available = ", ".join(str(c) for c in df.columns)
+    if len(matches) > 1:
+        matched_str = ", ".join(str(c) for c in matches)
         raise ToolValidationError(
-            f"Column '{column}' does not exist in the dataset. Available columns: {available}."
+            f"Column '{column}' is ambiguous and matched multiple columns: {matched_str}. "
+            f"Use an exact column name from: {available}."
         )
+    raise ToolValidationError(
+        f"Column '{column}' does not exist in the dataset. Available columns: {available}."
+    )
 
 
-def _validate_numeric_column(df: pd.DataFrame, column: str) -> None:
-    _validate_column_exists(df, column)
-    series = df[column]
+def _validate_numeric_column(df: pd.DataFrame, column: str) -> str:
+    resolved = resolve_column_name(df, column)
+    series = df[resolved]
     if pd.api.types.is_bool_dtype(series) or not pd.api.types.is_numeric_dtype(series):
         raise ToolValidationError(
-            f"Column '{column}' has dtype '{series.dtype}' and is not numeric."
+            f"Column '{resolved}' has dtype '{series.dtype}' and is not numeric."
         )
+    return resolved
 
 
 def _validate_top_n(top_n: int) -> int:
@@ -58,7 +99,7 @@ def get_numeric_summary(df: pd.DataFrame, column: str) -> dict[str, Any]:
     Excludes missing (NaN) and non-finite (inf/-inf) values from calculations
     and reports their counts explicitly. Never mutates the input DataFrame.
     """
-    _validate_numeric_column(df, column)
+    column = _validate_numeric_column(df, column)
 
     series = df[column]
     total_rows = int(len(series))
@@ -114,7 +155,7 @@ def get_category_frequencies(
     Uses deterministic tie-breaking: descending count, then ascending string
     representation of the category value. Never mutates the input DataFrame.
     """
-    _validate_column_exists(df, column)
+    column = resolve_column_name(df, column)
     limit = _validate_top_n(top_n)
 
     series = df[column]
@@ -186,8 +227,8 @@ def get_grouped_sum(
     descending sum, then ascending string representation of the group key.
     Never mutates the input DataFrame.
     """
-    _validate_column_exists(df, group_by_column, role="group_by_column")
-    _validate_numeric_column(df, value_column)
+    group_by_column = resolve_column_name(df, group_by_column, role="group_by_column")
+    value_column = _validate_numeric_column(df, value_column)
     limit = _validate_top_n(top_n)
 
     work = pd.DataFrame(

@@ -436,7 +436,7 @@ def _extract_function_calls(response: Any) -> list[Any]:
 
 
 def _extract_text(response: Any) -> str:
-    """Extract assistant text from a Gemini response safely."""
+    """Extract assistant text from a Gemini response safely (empty string if absent)."""
     try:
         text = getattr(response, "text", None)
         if isinstance(text, str) and text.strip():
@@ -455,6 +455,52 @@ def _extract_text(response: Any) -> str:
         ]
         if chunks:
             return "\n".join(chunks)
+
+    return ""
+
+
+def _fallback_answer_from_tool(
+    tool_name: str | None,
+    result: dict[str, Any] | None,
+) -> str:
+    """Build a deterministic grounded summary if the model returns empty text after a valid tool call."""
+    if not tool_name or not isinstance(result, dict):
+        return "I could not generate a grounded response for that request. Please rephrase your question."
+
+    if tool_name == "get_category_frequencies":
+        col = result.get("column", "column")
+        freqs = result.get("frequencies", [])
+        lines = [f"Category counts for '{col}' ({result.get('non_null_count', 0)} non-null rows, {result.get('null_count', 0)} missing):"]
+        for item in freqs:
+            lines.append(f"- {item['value']}: {item['count']} ({item['percentage']}%)")
+        return "\n".join(lines)
+
+    if tool_name == "get_grouped_sum":
+        grp = result.get("group_by_column", "group")
+        val = result.get("value_column", "value")
+        groups = result.get("groups", [])
+        lines = [f"Grouped sum of '{val}' by '{grp}' (grand total: {result.get('grand_total')}):"]
+        for item in groups:
+            lines.append(f"- {item['group']}: {item['sum']} ({item['row_count']} rows)")
+        return "\n".join(lines)
+
+    if tool_name == "get_numeric_summary":
+        col = result.get("column", "column")
+        return (
+            f"Numeric summary for '{col}': count={result.get('count')}, "
+            f"mean={result.get('mean')}, median={result.get('median')}, "
+            f"min={result.get('min')}, max={result.get('max')}, std={result.get('std')} "
+            f"(nulls={result.get('null_count')})."
+        )
+
+    if tool_name == "get_dataset_overview":
+        return (
+            f"Dataset overview: {result.get('row_count')} rows, {result.get('column_count')} columns, "
+            f"{result.get('duplicate_row_count')} duplicate rows."
+        )
+
+    if tool_name == "generate_chart":
+        return f"Generated {result.get('chart_type', 'chart')} chart: {result.get('title', '')}."
 
     return "I could not generate a grounded response for that request. Please rephrase your question."
 
@@ -489,9 +535,16 @@ class DataAnalysisAgent:
             "system_instruction": SYSTEM_INSTRUCTION,
             "temperature": 0.0,
             "automatic_function_calling": types.AutomaticFunctionCallingConfig(disable=True),
+            "tools": [types.Tool(function_declarations=self._tool_declarations)],
         }
-        if allow_tools:
-            kwargs["tools"] = [types.Tool(function_declarations=self._tool_declarations)]
+        if not allow_tools:
+            # Keep tools declared so prior function_call/function_response turns remain valid,
+            # while explicitly forbidding any further tool calls via FunctionCallingMode.NONE.
+            kwargs["tool_config"] = types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.NONE
+                )
+            )
         return types.GenerateContentConfig(**kwargs)
 
     def _call_model(
@@ -536,6 +589,7 @@ class DataAnalysisAgent:
 
         tool_records: list[ToolCallRecord] = []
         collected_charts: list[dict[str, Any]] = []
+        last_ok_tool: tuple[str | None, dict[str, Any] | None] = (None, None)
         tool_calls_used = 0
         max_tool_calls = self.config.max_tool_calls
 
@@ -545,8 +599,9 @@ class DataAnalysisAgent:
             function_calls = _extract_function_calls(response)
 
             if not function_calls:
+                text = _extract_text(response) or _fallback_answer_from_tool(*last_ok_tool)
                 return AgentResponse(
-                    answer=_extract_text(response),
+                    answer=text,
                     tool_summary=[r.to_dict() for r in tool_records],
                     charts=collected_charts,
                     model=self.config.model,
@@ -595,6 +650,8 @@ class DataAnalysisAgent:
                         df, fc_name, fc_args, charts_sink=collected_charts
                     )
                     tool_records.append(record)
+                    if payload.get("ok") and isinstance(payload.get("result"), dict):
+                        last_ok_tool = (str(fc_name), payload["result"])
 
                 part_kwargs: dict[str, Any] = {
                     "name": str(fc_name),
@@ -607,10 +664,11 @@ class DataAnalysisAgent:
             contents.append(types.Content(role="user", parts=response_parts))
 
             if tool_calls_used >= max_tool_calls:
-                # Final synthesis turn with tools disabled so the model cannot loop further
+                # Final synthesis turn with FunctionCallingMode.NONE so prior tool turns remain valid
                 final_response = self._call_model(contents, allow_tools=False)
+                text = _extract_text(final_response) or _fallback_answer_from_tool(*last_ok_tool)
                 return AgentResponse(
-                    answer=_extract_text(final_response),
+                    answer=text,
                     tool_summary=[r.to_dict() for r in tool_records],
                     charts=collected_charts,
                     model=self.config.model,

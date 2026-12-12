@@ -231,3 +231,22 @@ def test_get_dataset_overview_tool_wrapper() -> None:
     assert overview["row_count"] == 7
     assert overview["column_count"] == 4
     json.dumps(overview, allow_nan=False)
+
+
+def test_column_resolution_handles_survey_headers_and_rejects_ambiguous() -> None:
+    df = pd.DataFrame(
+        {
+            "7. What\u2019s your main  problem?\n": ["Stress", "Sleep", "Stress"],
+            "Score": [10.0, 20.0, 30.0],
+        }
+    )
+    # Normalized match with ASCII apostrophe, collapsed spaces, and lowercase resolves unambiguously
+    res = get_category_frequencies(df, "7. what's your main problem?", top_n=5)
+    assert res["column"] == "7. What\u2019s your main  problem?\n"
+    assert res["frequencies"][0] == {"value": "Stress", "count": 2, "percentage": 66.67}
+
+    # Ambiguous normalized match must still raise ToolValidationError (never guess)
+    ambig_df = pd.DataFrame({"Revenue ": [1.0, 2.0], " revenue": [3.0, 4.0]})
+    with pytest.raises(ToolValidationError, match="ambiguous"):
+        get_numeric_summary(ambig_df, "revenue")
+

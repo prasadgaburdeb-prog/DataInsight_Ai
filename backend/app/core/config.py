@@ -67,7 +67,7 @@ class GeminiConfig:
 
     api_key: str
     model: str
-    max_tool_calls: int = 5
+    max_tool_calls: int = 8
     timeout_seconds: int = 30
 
     def __repr__(self) -> str:
@@ -104,7 +104,7 @@ def get_gemini_config() -> GeminiConfig:
     return GeminiConfig(
         api_key=api_key,
         model=model,
-        max_tool_calls=_get_int_env("MAX_TOOL_CALLS", 5, minimum=1),
+        max_tool_calls=_get_int_env("MAX_TOOL_CALLS", 8, minimum=1),
         timeout_seconds=_get_int_env("GEMINI_TIMEOUT_SECONDS", 30, minimum=1),
     )
 
