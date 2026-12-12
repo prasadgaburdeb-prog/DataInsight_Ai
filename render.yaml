@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: datainsight-ai-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health/ready
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: CORS_ORIGINS
+        sync: false
+      - key: ENABLE_HSTS
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "10"
+      - key: MAX_ROWS
+        value: "500000"
+      - key: MAX_COLUMNS
+        value: "100"
+      - key: MAX_TOOL_CALLS
+        value: "8"
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "30"
+      - key: SESSION_RETENTION_HOURS
+        value: "24"
+      - key: AUTH_TOKEN_TTL_HOURS
+        value: "24"
+      - key: ADMIN_USERNAMES
+        value: ""
