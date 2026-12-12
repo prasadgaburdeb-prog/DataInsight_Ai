@@ -5,9 +5,15 @@
 
 const DEFAULT_API_BASE_URL = 'http://localhost:8000';
 
+const rawApiBaseUrl = import.meta.env.VITE_API_BASE_URL;
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL
+  rawApiBaseUrl === undefined ? DEFAULT_API_BASE_URL : String(rawApiBaseUrl)
 ).replace(/\/+$/, '');
+
+function networkErrorMessage() {
+  const target = API_BASE_URL || 'the backend server';
+  return `Unable to reach the backend at ${target}. Ensure the FastAPI server is running.`;
+}
 
 export class ApiError extends Error {
   constructor(message, { status = 0, code = 'API_ERROR' } = {}) {
@@ -49,12 +55,15 @@ function buildHeaders(baseHeaders = {}, token = null) {
 async function requestJson(url, options = {}) {
   let response;
   try {
-    response = await fetch(url, options);
+    response = await fetch(url, {
+      credentials: 'include',
+      ...options,
+    });
   } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
+    throw new ApiError(networkErrorMessage(), {
+      status: 0,
+      code: 'NETWORK_ERROR',
+    });
   }
   return handleResponse(response);
 }
@@ -81,28 +90,28 @@ export async function loginUser(username, password) {
   });
 }
 
-export async function logoutUser(token) {
+export async function logoutUser(token = null) {
   return requestJson(`${API_BASE_URL}/api/auth/logout`, {
     method: 'POST',
     headers: buildHeaders({ Accept: 'application/json' }, token),
   });
 }
 
-export async function fetchCurrentUser(token) {
+export async function fetchCurrentUser(token = null) {
   return requestJson(`${API_BASE_URL}/api/auth/me`, {
     method: 'GET',
     headers: buildHeaders({ Accept: 'application/json' }, token),
   });
 }
 
-export async function listSessions(token) {
+export async function listSessions(token = null) {
   return requestJson(`${API_BASE_URL}/api/sessions`, {
     method: 'GET',
     headers: buildHeaders({ Accept: 'application/json' }, token),
   });
 }
 
-export async function deleteSession(sessionId, token) {
+export async function deleteSession(sessionId, token = null) {
   return requestJson(
     `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}`,
     {
@@ -112,14 +121,14 @@ export async function deleteSession(sessionId, token) {
   );
 }
 
-export async function fetchAuditLogs(token) {
+export async function fetchAuditLogs(token = null) {
   return requestJson(`${API_BASE_URL}/api/audit-logs`, {
     method: 'GET',
     headers: buildHeaders({ Accept: 'application/json' }, token),
   });
 }
 
-export async function fetchAdminAuditLogs(token, limit = 100) {
+export async function fetchAdminAuditLogs(token = null, limit = 100) {
   return requestJson(
     `${API_BASE_URL}/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`,
     {
@@ -129,14 +138,14 @@ export async function fetchAdminAuditLogs(token, limit = 100) {
   );
 }
 
-export async function fetchAdminUsers(token) {
+export async function fetchAdminUsers(token = null) {
   return requestJson(`${API_BASE_URL}/api/admin/users`, {
     method: 'GET',
     headers: buildHeaders({ Accept: 'application/json' }, token),
   });
 }
 
-export async function triggerAdminPurgeExpired(token) {
+export async function triggerAdminPurgeExpired(token = null) {
   return requestJson(`${API_BASE_URL}/api/admin/purge-expired`, {
     method: 'POST',
     headers: buildHeaders({ Accept: 'application/json' }, token),
@@ -278,6 +287,7 @@ export async function exportCleanedDataset(
       )}/export?format=${encodeURIComponent(format)}`,
       {
         method: 'GET',
+        credentials: 'include',
         headers: buildHeaders(
           {
             Accept:
@@ -288,10 +298,10 @@ export async function exportCleanedDataset(
       }
     );
   } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
+    throw new ApiError(networkErrorMessage(), {
+      status: 0,
+      code: 'NETWORK_ERROR',
+    });
   }
 
   if (!response.ok) {
@@ -324,6 +334,7 @@ export async function exportPdfReport(
       `${API_BASE_URL}/api/dataset/${encodeURIComponent(sessionId)}/report/pdf`,
       {
         method: 'POST',
+        credentials: 'include',
         headers: buildHeaders(
           {
             'Content-Type': 'application/json',
@@ -338,10 +349,10 @@ export async function exportPdfReport(
       }
     );
   } catch {
-    throw new ApiError(
-      `Unable to reach the backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
-      { status: 0, code: 'NETWORK_ERROR' }
-    );
+    throw new ApiError(networkErrorMessage(), {
+      status: 0,
+      code: 'NETWORK_ERROR',
+    });
   }
 
   if (!response.ok) {

@@ -1,0 +1,11 @@
+# Dependencies and build output
+node_modules/
+dist/
+.vite/
+
+# Local environment files (never bake into image)
+.env
+.env.*
+
+# Version control
+.git/

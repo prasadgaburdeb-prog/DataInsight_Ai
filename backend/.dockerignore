@@ -1,0 +1,21 @@
+# Python virtual environments
+.venv/
+venv/
+
+# Local secrets and environment files (never bake into image)
+.env
+.env.*
+
+# Local runtime data and databases
+data/
+*.db
+*.sqlite*
+
+# Tests and caches
+tests/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+
+# Version control
+.git/

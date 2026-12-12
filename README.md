@@ -95,6 +95,21 @@ npm run dev
 
 Open `http://localhost:5173` in your browser. A sample dataset is included at `docs/sample_sales.csv`.
 
+### Run with Docker Compose (Single-Command Stack)
+
+With `backend/.env` configured, build and start both the FastAPI backend and the Nginx-backed React frontend:
+
+```bash
+docker compose up --build -d
+```
+
+Open `http://localhost:8080` (override with `FRONTEND_PORT`). To run with PostgreSQL 16 instead of SQLite:
+
+```bash
+POSTGRES_PASSWORD="replace-with-strong-password" \
+  docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build -d
+```
+
 ---
 
 ## API Usage
@@ -129,7 +144,7 @@ All dataset, session, cleaning, chat, PDF report, and audit-log endpoints requir
 ### Authentication, Persistent Sessions & Audit Logs (Phase 6D)
 
 - **SQLite + SQLAlchemy persistence:** User accounts, hashed auth tokens, dataset session metadata, version history, and audit events are persisted in SQLite (`DATABASE_URL`, defaulting to `sqlite:///./data/datainsight.db`), while dataset snapshots are stored safely on disk under `STORAGE_DIR` (without `pickle`). Sessions survive backend restarts.
-- **Authentication & per-user ownership:** Users sign up or sign in via `/api/auth/*` and receive a Bearer token (kept strictly in React memory on the frontend — never `localStorage` or `sessionStorage`). Every session route enforces ownership against the authenticated user; cross-user access attempts return `404` and record an `ownership_denied` audit entry.
+- **Authentication & per-user ownership:** Users sign up or sign in via `/api/auth/*`, which sets an `HttpOnly`, `SameSite=Lax` session cookie (`datainsight_session`, with `Secure` controlled by `COOKIE_SECURE=true` in HTTPS production) and also returns a Bearer token for API clients. The React UI never uses `localStorage` or `sessionStorage`, yet automatically restores signed-in sessions across browser page refreshes via `/api/auth/me` using the `HttpOnly` cookie. Every session route enforces ownership against the authenticated user; cross-user access attempts return `404` and record an `ownership_denied` audit entry.
 - **Saved sessions & explicit deletion:** Authenticated users can list their active sessions (`GET /api/sessions`), reopen any saved session in the UI, or permanently delete a session and its stored files (`DELETE /api/dataset/{session_id}`).
 - **Audit trail & Activity UI viewer:** Security and dataset lifecycle actions (authentication, uploads, cleaning steps, dataset exports, PDF exports, deletions, and ownership/admin denials) are recorded and inspectable via `GET /api/audit-logs` or directly in the UI by clicking **Activity** in the header (with Refresh and client-side action/text filtering).
 - **Optional Admin role (`ADMIN_USERNAMES`):** Users default to `role="user"`. To grant administrator access to specific accounts, set `ADMIN_USERNAMES` in `backend/.env` as a comma-separated list of usernames (default empty). Admin users see an `Admin` badge and an **Admin** tab inside the **Activity** modal backed by `GET /api/admin/audit-logs`, `GET /api/admin/users`, and `POST /api/admin/purge-expired`. Non-admin requests to `/api/admin/*` return `403 FORBIDDEN` and record an `admin_access_denied` audit entry.
@@ -194,7 +209,7 @@ npm run build
 ## Known Limitations
 
 1. **Single-node SQLite default:** The default `DATABASE_URL` uses local SQLite + local disk `STORAGE_DIR`, which is ideal for single-instance deployments; multi-worker production deployments should point `DATABASE_URL` to a managed relational database (e.g., PostgreSQL) and use shared object storage.
-2. **In-memory browser auth state:** For XSS hygiene, the React UI holds the Bearer token strictly in memory (no `localStorage`/`sessionStorage`), so reloading the browser tab requires signing in again while saved datasets remain persisted on the backend.
+2. **HttpOnly cookie session hygiene:** For XSS hygiene, the React UI never writes tokens to `localStorage` or `sessionStorage`; browser sessions persist across page refreshes via an `HttpOnly` cookie (`datainsight_session`), while active workspace selection resets to the saved-sessions list on reload.
 3. **Excel workbook scope:** Only the active (first) worksheet of `.xlsx` workbooks is parsed.
 4. **Plain-text chat rendering:** Assistant responses render strictly as plain text (no Markdown/HTML parsing).
 5. **Remaining roadmap:** Optional RAG/memory across multi-document corpora is deferred for a future phase (interactive Plotly charts, cleaning previews with undo/reset, PDF report export, and SQLite auth/session persistence are implemented in Phases 6A–6D).
@@ -220,7 +235,7 @@ npm run build
 
 - **Readiness probe (`GET /health/ready`):** Verifies database connectivity, `STORAGE_DIR` writability, and boolean `gemini_configured` status without exposing secrets (returns `200` when healthy, `503` when degraded).
 - **Rate limiting (`RATE_LIMIT_*`):** Configurable sliding-window rate limits (`RATE_LIMIT_ENABLED`, `RATE_LIMIT_AUTH_PER_MIN`, `RATE_LIMIT_UPLOAD_PER_HOUR`, `RATE_LIMIT_CHAT_PER_MIN`, `RATE_LIMIT_EXPORT_PER_MIN`) return HTTP `429` with `Retry-After` and record `rate_limit_exceeded` audit events.
-- **HTTP security headers & HSTS (`ENABLE_HSTS`):** Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`. Set `ENABLE_HSTS=true` behind HTTPS to emit `Strict-Transport-Security`.
+- **HTTP security headers, cookies & proxy awareness (`ENABLE_HSTS`, `COOKIE_SECURE`, `TRUST_PROXY_HEADERS`):** Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy`. In HTTPS production behind a reverse proxy, set `ENABLE_HSTS=true`, `COOKIE_SECURE=true`, and `TRUST_PROXY_HEADERS=true`.
 - **Log redaction:** Backend startup installs a log filter that redacts Bearer tokens, `AIza...` keys, passwords, `access_token`, and the configured `GEMINI_API_KEY` from application logs.
 - **Online SQLite backups (`backend/scripts/backup_db.py`):** Uses Python's `sqlite3.Connection.backup()` API to snapshot `backend/data/datainsight.db` into `backend/data/backups` with automatic `--keep` retention pruning.
-- **Containers, HTTPS template & runbook:** Use `backend/Dockerfile`, `frontend/Dockerfile`, `docs/deployment/nginx-https.conf.example`, and the full operations guide in [`docs/deployment/DEPLOYMENT.md`](docs/deployment/DEPLOYMENT.md).
+- **Containers, Docker Compose & runbook:** Use `docker-compose.yml`, `docker-compose.postgres.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `docs/deployment/nginx-https.conf.example`, and the full operations guide in [`docs/deployment/DEPLOYMENT.md`](docs/deployment/DEPLOYMENT.md).

@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
+from app.core.config import SecurityConfig
 from app.main import create_app
 from app.services.database import DatasetSessionRecord, init_db, utc_now
 from app.services.session_store import (
@@ -614,3 +615,100 @@ def test_sqlite_role_column_migration_is_idempotent(tmp_path: Path) -> None:
     # Running init_db a second time must remain completely idempotent
     engine2, _ = init_db(db_url)
     engine2.dispose()
+
+
+# ---------------------------------------------------------------------------
+# 9. Production Readiness: HttpOnly cookie session lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_httponly_cookie_session_auth_and_logout_lifecycle(tmp_path: Path) -> None:
+    app = _make_persistent_app(
+        tmp_path / "http_dev",
+        security_config=SecurityConfig(cookie_secure=False),
+    )
+    try:
+        with TestClient(app) as client:
+            # Register sets HttpOnly SameSite=Lax cookie (without Secure in HTTP dev mode)
+            reg = client.post(
+                "/api/auth/register",
+                json={"username": "cookie_alice", "password": "StrongPass123!"},
+            )
+            assert reg.status_code == 201
+            set_cookie = reg.headers.get("set-cookie", "")
+            assert "datainsight_session=" in set_cookie
+            assert "httponly" in set_cookie.lower()
+            assert "samesite=lax" in set_cookie.lower()
+            assert "path=/" in set_cookie.lower()
+            assert "secure" not in set_cookie.lower()
+
+            # Authenticate /api/auth/me using ONLY the HttpOnly cookie (no Authorization header)
+            me = client.get("/api/auth/me")
+            assert me.status_code == 200
+            assert me.json()["username"] == "cookie_alice"
+
+            # Protected upload, sessions list, and dataset profile work via cookie alone
+            upload = client.post(
+                "/api/upload",
+                files={"file": ("cookie_sales.csv", SAMPLE_CSV, "text/csv")},
+            )
+            assert upload.status_code == 200
+            sid = upload.json()["session_id"]
+
+            sessions = client.get("/api/sessions")
+            assert sessions.status_code == 200
+            assert [s["session_id"] for s in sessions.json()["sessions"]] == [sid]
+
+            profile = client.get(f"/api/dataset/{sid}")
+            assert profile.status_code == 200
+            assert profile.json()["row_count"] == 4
+
+            # Logout via cookie revokes token and clears the session cookie
+            logout = client.post("/api/auth/logout")
+            assert logout.status_code == 200
+            assert logout.json() == {"status": "ok"}
+            clear_cookie = logout.headers.get("set-cookie", "")
+            assert "datainsight_session=" in clear_cookie
+            assert "max-age=0" in clear_cookie.lower()
+
+            # Subsequent /api/auth/me fails with 401
+            after_logout = client.get("/api/auth/me")
+            assert after_logout.status_code == 401
+            assert after_logout.json()["error"]["code"] == "AUTH_REQUIRED"
+
+            # Login sets a fresh HttpOnly cookie and restores cookie-based auth
+            login = client.post(
+                "/api/auth/login",
+                json={"username": "cookie_alice", "password": "StrongPass123!"},
+            )
+            assert login.status_code == 200
+            login_cookie = login.headers.get("set-cookie", "")
+            assert "datainsight_session=" in login_cookie
+            assert "httponly" in login_cookie.lower()
+
+            me_again = client.get("/api/auth/me")
+            assert me_again.status_code == 200
+            assert me_again.json()["username"] == "cookie_alice"
+    finally:
+        if app.state.db_engine is not None:
+            app.state.db_engine.dispose()
+
+    # Verify COOKIE_SECURE=True sets the Secure attribute on Set-Cookie
+    app_secure = _make_persistent_app(
+        tmp_path / "https_prod",
+        security_config=SecurityConfig(cookie_secure=True),
+    )
+    try:
+        with TestClient(app_secure) as secure_client:
+            reg_sec = secure_client.post(
+                "/api/auth/register",
+                json={"username": "secure_bob", "password": "StrongPass123!"},
+            )
+            assert reg_sec.status_code == 201
+            sec_cookie = reg_sec.headers.get("set-cookie", "")
+            assert "datainsight_session=" in sec_cookie
+            assert "httponly" in sec_cookie.lower()
+            assert "secure" in sec_cookie.lower()
+    finally:
+        if app_secure.state.db_engine is not None:
+            app_secure.state.db_engine.dispose()

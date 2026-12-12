@@ -4,6 +4,7 @@ import {
   ApiError,
   deleteSession,
   exportPdfReport,
+  fetchCurrentUser,
   fetchDatasetOverview,
   listSessions,
   logoutUser,
@@ -103,12 +104,15 @@ function formatSessionTimestamp(isoString) {
 }
 
 export default function App() {
-  // Auth token & user identity live strictly in React state (never browser storage)
+  // Auth token & user identity live strictly in React state (never browser storage);
+  // HttpOnly session cookies automatically restore currentUser across page refreshes.
   const [authToken, setAuthToken] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [authNotice, setAuthNotice] = useState('');
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [isAuditOpen, setIsAuditOpen] = useState(false);
+  const isAuthenticated = Boolean(authToken || currentUser);
 
   // Saved sessions state
   const [savedSessions, setSavedSessions] = useState([]);
@@ -169,9 +173,30 @@ export default function App() {
     [clearWorkspaceState]
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    const restoreSession = async () => {
+      try {
+        const user = await fetchCurrentUser();
+        if (!cancelled && user) {
+          setCurrentUser(user);
+        }
+      } catch {
+        // No active HttpOnly session cookie; show sign-in panel
+      } finally {
+        if (!cancelled) {
+          setIsCheckingSession(false);
+        }
+      }
+    };
+    restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const loadSavedSessions = useCallback(
-    async (token) => {
-      if (!token) return;
+    async (token = null) => {
       setIsLoadingSessions(true);
       setSessionsError('');
       try {
@@ -195,13 +220,13 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (authToken && !sessionId) {
+    if (isAuthenticated && !sessionId) {
       loadSavedSessions(authToken);
     }
-  }, [authToken, sessionId, loadSavedSessions]);
+  }, [isAuthenticated, authToken, sessionId, loadSavedSessions]);
 
   const handleAuthSuccess = (payload) => {
-    setAuthToken(payload.access_token);
+    setAuthToken(payload.access_token || null);
     setCurrentUser(payload.user || null);
     setAuthNotice('');
     setSessionsError('');
@@ -215,11 +240,9 @@ export default function App() {
 
     const tokenToRevoke = authToken;
     try {
-      if (tokenToRevoke) {
-        await logoutUser(tokenToRevoke);
-      }
+      await logoutUser(tokenToRevoke);
     } catch {
-      // Clear local auth state even if the token already expired on the server
+      // Clear local auth state even if the session already expired on the server
     } finally {
       setAuthToken(null);
       setCurrentUser(null);
@@ -236,7 +259,7 @@ export default function App() {
   };
 
   const handleUpload = async (file) => {
-    if (!authToken || uploadInFlightRef.current) return;
+    if (!isAuthenticated || uploadInFlightRef.current) return;
     uploadInFlightRef.current = true;
     setIsUploading(true);
     setUploadError('');
@@ -267,7 +290,7 @@ export default function App() {
   };
 
   const handleOpenSession = async (session) => {
-    if (!authToken || !session?.session_id || sessionActionInFlightRef.current) {
+    if (!isAuthenticated || !session?.session_id || sessionActionInFlightRef.current) {
       return;
     }
     sessionActionInFlightRef.current = true;
@@ -301,7 +324,7 @@ export default function App() {
   };
 
   const handleDeleteSession = async (session) => {
-    if (!authToken || !session?.session_id || sessionActionInFlightRef.current) {
+    if (!isAuthenticated || !session?.session_id || sessionActionInFlightRef.current) {
       return;
     }
     sessionActionInFlightRef.current = true;
@@ -331,7 +354,7 @@ export default function App() {
   };
 
   const handleSendQuestion = async (questionText) => {
-    if (!authToken || !sessionId || chatInFlightRef.current) return;
+    if (!isAuthenticated || !sessionId || chatInFlightRef.current) return;
     chatInFlightRef.current = true;
     setIsSending(true);
     setChatError('');
@@ -374,7 +397,7 @@ export default function App() {
   };
 
   const handleExportPdf = async () => {
-    if (!authToken || !sessionId || exportInFlightRef.current || isSending) return;
+    if (!isAuthenticated || !sessionId || exportInFlightRef.current || isSending) return;
     exportInFlightRef.current = true;
     setIsExportingPdf(true);
     setExportError('');
@@ -454,7 +477,7 @@ export default function App() {
             </div>
           </div>
 
-          {authToken && (
+          {isAuthenticated && (
             <div className="header-user">
               <span className="badge user-badge" title="Signed-in account">
                 <svg
@@ -533,7 +556,19 @@ export default function App() {
         </div>
       </header>
 
-      {!authToken ? (
+      {isCheckingSession ? (
+        <main className="app-main app-main--auth">
+          <section
+            className="panel auth-panel"
+            aria-label="Restoring session"
+            aria-busy="true"
+          >
+            <p className="cleaning-muted" style={{ textAlign: 'center', margin: '1rem 0' }}>
+              Checking session...
+            </p>
+          </section>
+        </main>
+      ) : !isAuthenticated ? (
         <main className="app-main app-main--auth">
           <AuthPanel onAuthSuccess={handleAuthSuccess} notice={authNotice} />
         </main>

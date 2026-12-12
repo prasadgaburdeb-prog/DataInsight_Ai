@@ -17,7 +17,7 @@ from app.core.logging_config import (
     redact_sensitive_text,
 )
 from app.main import create_app
-from app.services.rate_limit import SlidingWindowRateLimiter
+from app.services.rate_limit import DatabaseRateLimiter, SlidingWindowRateLimiter
 
 
 SAMPLE_CSV = b"category,amount\nA,10\nB,20\n"
@@ -227,6 +227,8 @@ def test_security_headers_default_and_hsts_enabled(tmp_path: Path):
         exposed = resp.headers.get("Access-Control-Expose-Headers", "")
         assert "Content-Disposition" in exposed
         assert "Retry-After" in exposed
+        assert "X-Request-ID" in exposed
+        assert resp.headers.get("Access-Control-Allow-Credentials") == "true"
 
     app_hsts = _make_app(tmp_path / "with_hsts", security_config=SecurityConfig(enable_hsts=True))
     with TestClient(app_hsts) as client:
@@ -346,6 +348,8 @@ def test_get_security_config_reads_env(monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_CHAT_PER_MIN", "8")
     monkeypatch.setenv("RATE_LIMIT_EXPORT_PER_MIN", "4")
     monkeypatch.setenv("ENABLE_HSTS", "true")
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     monkeypatch.setenv("RETENTION_SWEEP_INTERVAL_MINUTES", "30")
 
     cfg = get_security_config()
@@ -355,4 +359,165 @@ def test_get_security_config_reads_env(monkeypatch):
     assert cfg.rate_limit_chat_per_min == 8
     assert cfg.rate_limit_export_per_min == 4
     assert cfg.enable_hsts is True
+    assert cfg.cookie_secure is True
+    assert cfg.trust_proxy_headers is True
     assert cfg.retention_sweep_interval_minutes == 30
+
+
+# ---------------------------------------------------------------------------
+# 7. Multi-instance DatabaseRateLimiter, X-Request-ID tracing & Proxy IP
+# ---------------------------------------------------------------------------
+
+
+def test_database_rate_limiter_shared_across_two_app_instances(tmp_path: Path):
+    db_path = tmp_path / "shared_rate_limit.db"
+    storage_dir = tmp_path / "sessions"
+    db_url = f"sqlite:///{db_path.as_posix()}"
+    sec_cfg = SecurityConfig(rate_limit_auth_per_min=2)
+
+    app1 = create_app(
+        database_url=db_url,
+        storage_dir=storage_dir,
+        require_auth=True,
+        agent_factory=_FakeAgent,
+        security_config=sec_cfg,
+    )
+    app2 = create_app(
+        database_url=db_url,
+        storage_dir=storage_dir,
+        require_auth=True,
+        agent_factory=_FakeAgent,
+        security_config=sec_cfg,
+    )
+    try:
+        assert isinstance(app1.state.rate_limiter, DatabaseRateLimiter)
+        assert isinstance(app2.state.rate_limiter, DatabaseRateLimiter)
+
+        with TestClient(app1) as client1, TestClient(app2) as client2:
+            # 1st auth call hits worker 1
+            r1 = client1.post(
+                "/api/auth/register",
+                json={"username": "multi_worker_user", "password": "StrongPass123!"},
+            )
+            assert r1.status_code == 201
+
+            # 2nd auth call hits worker 2 (shares DB rate-limit state)
+            r2 = client2.post(
+                "/api/auth/login",
+                json={"username": "multi_worker_user", "password": "StrongPass123!"},
+            )
+            assert r2.status_code == 200
+
+            # 3rd auth call hits worker 1 -> exceeds shared limit of 2/min
+            r3 = client1.post(
+                "/api/auth/login",
+                json={"username": "multi_worker_user", "password": "StrongPass123!"},
+            )
+            assert r3.status_code == 429
+            assert r3.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+            assert int(r3.headers["Retry-After"]) >= 1
+    finally:
+        if app1.state.db_engine is not None:
+            app1.state.db_engine.dispose()
+        if app2.state.db_engine is not None:
+            app2.state.db_engine.dispose()
+
+
+def test_request_id_generation_safe_echo_and_sanitization(tmp_path: Path, caplog):
+    app = _make_app(tmp_path)
+    try:
+        with TestClient(app) as client:
+            # Generated UUID4 when no X-Request-ID header is sent
+            resp_gen = client.get("/")
+            assert resp_gen.status_code == 200
+            gen_id = resp_gen.headers.get("X-Request-ID")
+            assert gen_id is not None and len(gen_id) == 36
+
+            # Safe X-Request-ID is echoed and logged without query params
+            with caplog.at_level(logging.INFO, logger="app.main"):
+                resp_echo = client.get(
+                    "/?secret_token=do_not_log_me",
+                    headers={"X-Request-ID": "trace_abc-123"},
+                )
+            assert resp_echo.status_code == 200
+            assert resp_echo.headers.get("X-Request-ID") == "trace_abc-123"
+            log_text = "\n".join(rec.getMessage() for rec in caplog.records)
+            assert "request_id=trace_abc-123" in log_text
+            assert "method=GET" in log_text
+            assert "path=/" in log_text
+            assert "status_code=200" in log_text
+            assert "duration_ms=" in log_text
+            assert "do_not_log_me" not in log_text
+
+            # Unsafe X-Request-ID (bad chars or >64 chars) is replaced with a fresh UUID4
+            for bad_id in ("bad id with spaces", "bad;injection", "a" * 65):
+                resp_bad = client.get("/", headers={"X-Request-ID": bad_id})
+                assert resp_bad.status_code == 200
+                returned_id = resp_bad.headers.get("X-Request-ID")
+                assert returned_id is not None
+                assert returned_id != bad_id
+                assert len(returned_id) == 36
+    finally:
+        if app.state.db_engine is not None:
+            app.state.db_engine.dispose()
+
+
+def test_trust_proxy_headers_x_forwarded_for_rate_limit_isolation(tmp_path: Path):
+    # When trust_proxy_headers=True, leftmost X-Forwarded-For IP isolates rate-limit buckets
+    app_trusted = _make_app(
+        tmp_path / "trusted",
+        security_config=SecurityConfig(rate_limit_auth_per_min=1, trust_proxy_headers=True),
+    )
+    try:
+        with TestClient(app_trusted) as client:
+            r1 = client.post(
+                "/api/auth/register",
+                json={"username": "proxy_user_1", "password": "StrongPass123!"},
+                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+            )
+            assert r1.status_code == 201
+
+            # Same leftmost IP -> blocked (429)
+            r2 = client.post(
+                "/api/auth/login",
+                json={"username": "proxy_user_1", "password": "StrongPass123!"},
+                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.2"},
+            )
+            assert r2.status_code == 429
+            assert r2.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+
+            # Different leftmost IP -> allowed (201)
+            r3 = client.post(
+                "/api/auth/register",
+                json={"username": "proxy_user_2", "password": "StrongPass123!"},
+                headers={"X-Forwarded-For": "198.51.100.77, 10.0.0.1"},
+            )
+            assert r3.status_code == 201
+    finally:
+        if app_trusted.state.db_engine is not None:
+            app_trusted.state.db_engine.dispose()
+
+    # When trust_proxy_headers=False (default), X-Forwarded-For is ignored
+    app_untrusted = _make_app(
+        tmp_path / "untrusted",
+        security_config=SecurityConfig(rate_limit_auth_per_min=1, trust_proxy_headers=False),
+    )
+    try:
+        with TestClient(app_untrusted) as client:
+            u1 = client.post(
+                "/api/auth/register",
+                json={"username": "untrusted_u1", "password": "StrongPass123!"},
+                headers={"X-Forwarded-For": "203.0.113.10"},
+            )
+            assert u1.status_code == 201
+
+            # Spoofed different X-Forwarded-For still shares the direct client IP bucket -> 429
+            u2 = client.post(
+                "/api/auth/register",
+                json={"username": "untrusted_u2", "password": "StrongPass123!"},
+                headers={"X-Forwarded-For": "198.51.100.77"},
+            )
+            assert u2.status_code == 429
+    finally:
+        if app_untrusted.state.db_engine is not None:
+            app_untrusted.state.db_engine.dispose()

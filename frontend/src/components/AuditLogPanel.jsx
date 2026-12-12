@@ -62,6 +62,7 @@ export default function AuditLogPanel({
   currentUser,
   onAuthExpired,
 }) {
+  const isAuthenticated = Boolean(authToken || currentUser);
   const isAdmin = currentUser?.role === 'admin';
   const [activeTab, setActiveTab] = useState('my');
 
@@ -86,7 +87,7 @@ export default function AuditLogPanel({
   const purgeInFlightRef = useRef(false);
 
   const loadMyLogs = useCallback(async () => {
-    if (!authToken) return;
+    if (!isAuthenticated) return;
     setIsLoadingMy(true);
     setMyError('');
     try {
@@ -106,10 +107,10 @@ export default function AuditLogPanel({
     } finally {
       setIsLoadingMy(false);
     }
-  }, [authToken, onAuthExpired, onClose]);
+  }, [isAuthenticated, authToken, onAuthExpired, onClose]);
 
   const loadAdminData = useCallback(async () => {
-    if (!authToken || !isAdmin) return;
+    if (!isAuthenticated || !isAdmin) return;
     setIsLoadingAdmin(true);
     setAdminError('');
     try {
@@ -133,7 +134,7 @@ export default function AuditLogPanel({
     } finally {
       setIsLoadingAdmin(false);
     }
-  }, [authToken, isAdmin, onAuthExpired, onClose]);
+  }, [isAuthenticated, authToken, isAdmin, onAuthExpired, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -145,13 +146,13 @@ export default function AuditLogPanel({
   }, [isOpen, isAdmin, activeTab]);
 
   useEffect(() => {
-    if (!isOpen || !authToken) return;
+    if (!isOpen || !isAuthenticated) return;
     if (activeTab === 'my') {
       loadMyLogs();
     } else if (activeTab === 'admin' && isAdmin) {
       loadAdminData();
     }
-  }, [isOpen, authToken, activeTab, isAdmin, loadMyLogs, loadAdminData]);
+  }, [isOpen, isAuthenticated, activeTab, isAdmin, loadMyLogs, loadAdminData]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -167,7 +168,7 @@ export default function AuditLogPanel({
   }, [isOpen, onClose]);
 
   const handlePurgeExpired = async () => {
-    if (!authToken || !isAdmin || purgeInFlightRef.current) return;
+    if (!isAuthenticated || !isAdmin || purgeInFlightRef.current) return;
     purgeInFlightRef.current = true;
     setIsPurging(true);
     setPurgeMessage('');

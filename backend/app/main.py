@@ -6,7 +6,10 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
+import re
+import time
 from typing import Callable
+import uuid
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -39,10 +42,15 @@ from app.core.config import (
 from app.core.logging_config import install_log_redaction
 from app.services.auth import AuthError, AuthService
 from app.services.database import init_db
-from app.services.rate_limit import RateLimitExceededError, SlidingWindowRateLimiter
+from app.services.rate_limit import (
+    DatabaseRateLimiter,
+    RateLimitExceededError,
+    SlidingWindowRateLimiter,
+)
 from app.services.session_store import InMemorySessionStore, PersistentSessionStore
 
 logger = logging.getLogger(__name__)
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
@@ -109,6 +117,7 @@ def create_app(
     )
 
     db_engine = None
+    db_session_factory = None
     auth_service: AuthService | None = None
 
     if session_store is None or require_auth or database_url is not None:
@@ -139,7 +148,11 @@ def create_app(
     application.state.analytics_limits = analytics_limits or get_analytics_limits()
     application.state.agent_factory = agent_factory or DataAnalysisAgent
     application.state.security_config = resolved_security_config
-    application.state.rate_limiter = SlidingWindowRateLimiter()
+    application.state.rate_limiter = (
+        DatabaseRateLimiter(db_session_factory)
+        if db_session_factory is not None
+        else SlidingWindowRateLimiter()
+    )
 
     origins = cors_origins if cors_origins is not None else get_cors_origins()
     if "*" in origins:
@@ -156,13 +169,32 @@ def create_app(
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
+    @application.middleware("http")
+    async def trace_request_id(request: Request, call_next):
+        incoming = (request.headers.get("X-Request-ID") or "").strip()
+        request_id = incoming if _SAFE_REQUEST_ID_RE.match(incoming) else str(uuid.uuid4())
+        request.state.request_id = request_id
+        start = time.perf_counter()
+        response = await call_next(request)
+        duration_ms = (time.perf_counter() - start) * 1000.0
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "request_id=%s method=%s path=%s status_code=%d duration_ms=%.2f",
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+        return response
+
     application.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept", "Authorization"],
-        expose_headers=["Content-Disposition", "Retry-After"],
+        allow_headers=["Content-Type", "Accept", "Authorization", "X-Request-ID"],
+        expose_headers=["Content-Disposition", "Retry-After", "X-Request-ID"],
     )
 
     @application.exception_handler(RateLimitExceededError)

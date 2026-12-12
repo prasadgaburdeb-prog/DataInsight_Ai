@@ -190,7 +190,7 @@ def get_cors_origins() -> list[str]:
 
 @dataclass(frozen=True)
 class SecurityConfig:
-    """Rate limiting, HTTP security header, and retention sweeper configuration."""
+    """Rate limiting, HTTP security header, cookie, proxy, and retention sweeper configuration."""
 
     rate_limit_enabled: bool = True
     rate_limit_auth_per_min: int = 10
@@ -198,6 +198,8 @@ class SecurityConfig:
     rate_limit_chat_per_min: int = 15
     rate_limit_export_per_min: int = 10
     enable_hsts: bool = False
+    cookie_secure: bool = False
+    trust_proxy_headers: bool = False
     retention_sweep_interval_minutes: int = 60
 
 
@@ -210,6 +212,8 @@ def get_security_config() -> SecurityConfig:
         rate_limit_chat_per_min=_get_int_env("RATE_LIMIT_CHAT_PER_MIN", 15, minimum=1),
         rate_limit_export_per_min=_get_int_env("RATE_LIMIT_EXPORT_PER_MIN", 10, minimum=1),
         enable_hsts=_get_bool_env("ENABLE_HSTS", False),
+        cookie_secure=_get_bool_env("COOKIE_SECURE", False),
+        trust_proxy_headers=_get_bool_env("TRUST_PROXY_HEADERS", False),
         retention_sweep_interval_minutes=_get_int_env(
             "RETENTION_SWEEP_INTERVAL_MINUTES", 60, minimum=1
         ),

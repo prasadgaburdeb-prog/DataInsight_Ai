@@ -118,6 +118,17 @@ class AuditLogRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)
 
 
+class RateLimitEventRecord(Base):
+    """Sliding-window rate-limit event persisted in SQL for multi-worker consistency."""
+
+    __tablename__ = "rate_limit_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    bucket: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    subject_key: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True, nullable=False)
+
+
 def _ensure_sqlite_parent_dir(database_url: str) -> None:
     if not database_url.startswith("sqlite:///") or database_url == "sqlite:///:memory:":
         return
@@ -144,10 +155,13 @@ def init_db(database_url: str) -> tuple[Engine, sessionmaker[Session]]:
     _ensure_sqlite_parent_dir(database_url)
 
     connect_args: dict[str, Any] = {}
+    engine_kwargs: dict[str, Any] = {"future": True}
     if database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+    else:
+        engine_kwargs["pool_pre_ping"] = True
 
-    engine = create_engine(database_url, connect_args=connect_args, future=True)
+    engine = create_engine(database_url, connect_args=connect_args, **engine_kwargs)
 
     if database_url.startswith("sqlite"):
         @event.listens_for(engine, "connect")

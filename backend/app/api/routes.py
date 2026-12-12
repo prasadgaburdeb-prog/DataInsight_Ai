@@ -51,12 +51,17 @@ from app.services.auth import (
     AuthService,
     AuthUser,
 )
-from app.services.rate_limit import RateLimitExceededError, SlidingWindowRateLimiter
+from app.services.rate_limit import (
+    DatabaseRateLimiter,
+    RateLimitExceededError,
+    SlidingWindowRateLimiter,
+)
 from app.services.session_store import DatasetSession, InMemorySessionStore, PersistentSessionStore
 
 router = APIRouter()
 
 _READ_CHUNK_BYTES = 64 * 1024
+SESSION_COOKIE_NAME = "datainsight_session"
 
 
 def _sanitize_filename(raw_filename: str | None) -> str:
@@ -109,6 +114,13 @@ def _get_auth_service(request: Request) -> AuthService | None:
 
 
 def _get_client_ip(request: Request) -> str:
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    if security_cfg is not None and security_cfg.trust_proxy_headers:
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            leftmost = forwarded_for.split(",", 1)[0].strip()
+            if leftmost:
+                return leftmost
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -131,7 +143,9 @@ def _enforce_rate_limit(
     session_id: str | None = None,
 ) -> None:
     security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
-    limiter: SlidingWindowRateLimiter | None = getattr(request.app.state, "rate_limiter", None)
+    limiter: SlidingWindowRateLimiter | DatabaseRateLimiter | None = getattr(
+        request.app.state, "rate_limiter", None
+    )
     if security_cfg is None or not security_cfg.rate_limit_enabled or limiter is None:
         return
 
@@ -158,13 +172,49 @@ def _enforce_rate_limit(
 
 def _extract_bearer_token(request: Request) -> str | None:
     auth_header = request.headers.get("Authorization")
-    if not auth_header:
-        return None
-    parts = auth_header.strip().split(" ", 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        return None
-    token = parts[1].strip()
-    return token or None
+    if auth_header:
+        parts = auth_header.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1].strip()
+            if token:
+                return token
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if cookie_token:
+        cleaned = cookie_token.strip()
+        if cleaned:
+            return cleaned
+    return None
+
+
+def _set_session_cookie(
+    request: Request,
+    response: Response,
+    token: str,
+    auth_service: AuthService,
+) -> None:
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    cookie_secure = bool(security_cfg.cookie_secure) if security_cfg is not None else False
+    token_ttl_seconds = max(1, int(getattr(auth_service, "_token_ttl_hours", 24)) * 3600)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=cookie_secure,
+        max_age=token_ttl_seconds,
+        path="/",
+    )
+
+
+def _clear_session_cookie(request: Request, response: Response) -> None:
+    security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
+    cookie_secure = bool(security_cfg.cookie_secure) if security_cfg is not None else False
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        samesite="lax",
+        secure=cookie_secure,
+    )
 
 
 def _require_auth_user(request: Request, *, always_require: bool = False) -> AuthUser | None:
@@ -346,8 +396,9 @@ async def readiness_check(request: Request) -> JSONResponse:
 async def register_user(
     payload: AuthCredentialsRequest,
     request: Request,
+    response: Response,
 ) -> AuthTokenResponse:
-    """Register a local user account and return a Bearer token."""
+    """Register a local user account, set HttpOnly session cookie, and return a Bearer token."""
     security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
     if security_cfg is not None:
         _enforce_rate_limit(
@@ -361,6 +412,7 @@ async def register_user(
     if auth_service is None:
         raise AuthenticationRequiredError("Authentication service is not configured.")
     user, raw_token = auth_service.register(payload.username, payload.password)
+    _set_session_cookie(request, response, raw_token, auth_service)
     return AuthTokenResponse(
         access_token=raw_token,
         token_type="bearer",
@@ -377,8 +429,9 @@ async def register_user(
 async def login_user(
     payload: AuthCredentialsRequest,
     request: Request,
+    response: Response,
 ) -> AuthTokenResponse:
-    """Authenticate an existing user and return a Bearer token."""
+    """Authenticate an existing user, set HttpOnly session cookie, and return a Bearer token."""
     security_cfg: SecurityConfig | None = getattr(request.app.state, "security_config", None)
     if security_cfg is not None:
         _enforce_rate_limit(
@@ -392,6 +445,7 @@ async def login_user(
     if auth_service is None:
         raise AuthenticationRequiredError("Authentication service is not configured.")
     user, raw_token = auth_service.login(payload.username, payload.password)
+    _set_session_cookie(request, response, raw_token, auth_service)
     return AuthTokenResponse(
         access_token=raw_token,
         token_type="bearer",
@@ -405,13 +459,14 @@ async def login_user(
     status_code=status.HTTP_200_OK,
     tags=["auth"],
 )
-async def logout_user(request: Request) -> StatusResponse:
-    """Revoke the caller's active Bearer token."""
+async def logout_user(request: Request, response: Response) -> StatusResponse:
+    """Revoke the caller's active session token and clear the HttpOnly session cookie."""
     _require_auth_user(request, always_require=True)
     raw_token = _extract_bearer_token(request)
     auth_service = _get_auth_service(request)
     if auth_service is not None and raw_token:
         auth_service.logout(raw_token)
+    _clear_session_cookie(request, response)
     return StatusResponse(status="ok")
 
 
