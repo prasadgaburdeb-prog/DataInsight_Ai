@@ -2,6 +2,16 @@ import { useRef, useState } from 'react';
 
 const MAX_SIZE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.csv', '.xlsx'];
+const MOBILE_FRIENDLY_ACCEPT = [
+  '.csv',
+  '.xlsx',
+  'text/csv',
+  'text/comma-separated-values',
+  'application/csv',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/plain',
+].join(',');
 
 function hasSupportedExtension(filename) {
   const lower = (filename || '').toLowerCase();
@@ -33,10 +43,15 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
     onUpload(file);
   };
 
+  const handleInputClick = (event) => {
+    // Reset before opening the picker so selecting the same file twice works,
+    // without clearing the File reference synchronously inside onChange on iOS Safari.
+    event.target.value = '';
+  };
+
   const handleInputChange = (event) => {
     const file = event.target.files?.[0];
     handleSelectedFile(file);
-    event.target.value = '';
   };
 
   const handleDragOver = (event) => {
@@ -65,31 +80,25 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
         <span className="badge">CSV / XLSX &middot; Max 10 MB</span>
       </div>
 
-      <div
+      <label
+        htmlFor="dataset-file-input"
         className={`dropzone ${isDragging ? 'dropzone--active' : ''} ${
           isUploading ? 'dropzone--disabled' : ''
         }`}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        onClick={() => !isUploading && fileInputRef.current?.click()}
-        role="button"
-        tabIndex={isUploading ? -1 : 0}
-        onKeyDown={(e) => {
-          if (!isUploading && (e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            fileInputRef.current?.click();
-          }
-        }}
         aria-disabled={isUploading}
       >
         <input
+          id="dataset-file-input"
           ref={fileInputRef}
           type="file"
-          accept=".csv,.xlsx"
+          accept={MOBILE_FRIENDLY_ACCEPT}
+          onClick={handleInputClick}
           onChange={handleInputChange}
           disabled={isUploading}
-          className="sr-only"
+          className="dropzone-input"
           aria-label="Choose CSV or XLSX file"
         />
 
@@ -131,20 +140,26 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
             ? 'Uploading and profiling dataset...'
             : isDragging
             ? 'Release to upload dataset'
-            : 'Drop a CSV or XLSX file here'}
+            : 'Tap to choose or drop a CSV / XLSX file'}
         </p>
         <p className="dropzone-subtitle">
           {isUploading
             ? 'Validating format, headers, dimensions, and column types.'
-            : 'or click to browse from your device (up to 500k rows, 100 columns)'}
+            : 'Browse from your phone or computer (up to 500k rows, 100 columns)'}
         </p>
+
+        {!isUploading && (
+          <span className="btn btn--primary btn--sm dropzone-cta" aria-hidden="true">
+            Choose File
+          </span>
+        )}
 
         <div className="dropzone-badges" aria-hidden="true">
           <span className="format-pill">.CSV</span>
           <span className="format-pill">.XLSX</span>
           <span className="format-pill">Max 10 MB</span>
         </div>
-      </div>
+      </label>
 
       {displayError && (
         <div className="alert alert--error" role="alert">
