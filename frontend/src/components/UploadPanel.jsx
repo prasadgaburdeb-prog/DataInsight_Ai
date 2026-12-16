@@ -2,20 +2,68 @@ import { useRef, useState } from 'react';
 
 const MAX_SIZE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.csv', '.xlsx'];
-const MOBILE_FRIENDLY_ACCEPT = [
-  '.csv',
-  '.xlsx',
+const CSV_MIME_TYPES = new Set([
   'text/csv',
   'text/comma-separated-values',
   'application/csv',
-  'application/vnd.ms-excel',
+  'text/x-comma-separated-values',
+]);
+const XLSX_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'text/plain',
-].join(',');
+]);
 
 function hasSupportedExtension(filename) {
   const lower = (filename || '').toLowerCase();
   return ALLOWED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function hasAnyExtension(filename) {
+  const base = (filename || '').trim();
+  const dotIdx = base.lastIndexOf('.');
+  return dotIdx > 0 && dotIdx < base.length - 1;
+}
+
+async function normalizeMobileFile(file) {
+  if (!file || hasSupportedExtension(file.name)) {
+    return file;
+  }
+
+  // If the file already has a different explicit extension (e.g. .pdf, .docx, .jpg),
+  // do not rewrite it — let validation reject it with a clear message.
+  if (hasAnyExtension(file.name)) {
+    return file;
+  }
+
+  const mime = (file.type || '').toLowerCase().trim();
+  const baseName = (file.name || 'dataset').trim() || 'dataset';
+
+  if (XLSX_MIME_TYPES.has(mime)) {
+    return new File([file], `${baseName}.xlsx`, { type: file.type });
+  }
+  if (CSV_MIME_TYPES.has(mime)) {
+    return new File([file], `${baseName}.csv`, { type: file.type });
+  }
+
+  // Some mobile pickers (e.g. Android Google Drive) strip extensions and omit MIME type.
+  // Check for ZIP/XLSX magic bytes (PK\x03\x04); backend still validates full workbook XML.
+  try {
+    const header = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (
+      header.length === 4 &&
+      header[0] === 0x50 &&
+      header[1] === 0x4b &&
+      header[2] === 0x03 &&
+      header[3] === 0x04
+    ) {
+      return new File([file], `${baseName}.xlsx`, {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+    }
+  } catch {
+    // Fall through to standard extension validation
+  }
+
+  return file;
 }
 
 export default function UploadPanel({ onUpload, isUploading, error }) {
@@ -23,20 +71,25 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState('');
 
-  const handleSelectedFile = (file) => {
-    if (!file || isUploading) return;
+  const handleSelectedFile = async (rawFile) => {
+    if (!rawFile || isUploading) return;
     setLocalError('');
 
-    if (!hasSupportedExtension(file.name)) {
-      setLocalError('Unsupported file format. Please choose a .csv or .xlsx file.');
-      return;
-    }
-    if (file.size === 0) {
+    if (rawFile.size === 0) {
       setLocalError('The selected file is empty. Please choose a valid dataset.');
       return;
     }
-    if (file.size > MAX_SIZE_BYTES) {
+    if (rawFile.size > MAX_SIZE_BYTES) {
       setLocalError('File exceeds the 10 MB upload limit. Please select a smaller file.');
+      return;
+    }
+
+    const file = await normalizeMobileFile(rawFile);
+
+    if (!hasSupportedExtension(file.name)) {
+      setLocalError(
+        'Unsupported file format. Please choose a .csv or .xlsx file (for Google Sheets, export/download as .xlsx or .csv first).'
+      );
       return;
     }
 
@@ -51,7 +104,7 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
 
   const handleInputChange = (event) => {
     const file = event.target.files?.[0];
-    handleSelectedFile(file);
+    void handleSelectedFile(file);
   };
 
   const handleDragOver = (event) => {
@@ -68,7 +121,7 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
     event.preventDefault();
     setIsDragging(false);
     const file = event.dataTransfer.files?.[0];
-    handleSelectedFile(file);
+    void handleSelectedFile(file);
   };
 
   const displayError = localError || error;
@@ -90,11 +143,13 @@ export default function UploadPanel({ onUpload, isUploading, error }) {
         onDrop={handleDrop}
         aria-disabled={isUploading}
       >
+        {/* Omit the HTML accept attribute so Android/iOS file pickers never grey out
+            .csv/.xlsx files from Downloads, WhatsApp, or Google Drive; strict format
+            validation is enforced in JS and on the backend. */}
         <input
           id="dataset-file-input"
           ref={fileInputRef}
           type="file"
-          accept={MOBILE_FRIENDLY_ACCEPT}
           onClick={handleInputClick}
           onChange={handleInputChange}
           disabled={isUploading}
