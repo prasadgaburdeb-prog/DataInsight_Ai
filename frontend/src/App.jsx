@@ -538,7 +538,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className="btn btn--secondary btn--sm"
+                className="btn btn--secondary btn--sm btn--signout"
                 onClick={handleSignOut}
                 disabled={isSigningOut || isUploading || isSending || isExportingPdf}
                 aria-label="Sign out"

@@ -820,7 +820,7 @@ export default function CleaningPanel({
           <div className="version-controls">
             <button
               type="button"
-              className="btn btn--secondary"
+              className="btn btn--secondary btn--undo"
               onClick={handleUndo}
               disabled={controlsDisabled || !quality?.can_undo}
             >
@@ -842,7 +842,7 @@ export default function CleaningPanel({
             </button>
             <button
               type="button"
-              className="btn btn--secondary"
+              className="btn btn--secondary btn--reset"
               onClick={handleResetToOriginal}
               disabled={controlsDisabled || !quality?.is_modified}
             >
@@ -874,7 +874,7 @@ export default function CleaningPanel({
             <div className="cleaning-export-actions">
               <button
                 type="button"
-                className="btn btn--secondary"
+                className="btn btn--secondary btn--download"
                 onClick={() => handleExportDataset('csv')}
                 disabled={controlsDisabled || Boolean(exportingFormat)}
               >
@@ -899,7 +899,7 @@ export default function CleaningPanel({
               </button>
               <button
                 type="button"
-                className="btn btn--secondary"
+                className="btn btn--secondary btn--download"
                 onClick={() => handleExportDataset('xlsx')}
                 disabled={controlsDisabled || Boolean(exportingFormat)}
               >

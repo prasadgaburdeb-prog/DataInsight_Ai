@@ -110,7 +110,7 @@ export default function DatasetOverview({
           {onOpenChat && (
             <button
               type="button"
-              className="btn btn--primary btn--sm"
+              className="btn btn--primary btn--sm btn--chat"
               onClick={onOpenChat}
               disabled={disabled}
             >
@@ -132,7 +132,7 @@ export default function DatasetOverview({
           )}
           <button
             type="button"
-            className="btn btn--secondary btn--sm"
+            className="btn btn--secondary btn--sm btn--download"
             onClick={onExportPdf}
             disabled={actionsDisabled}
           >
@@ -155,7 +155,7 @@ export default function DatasetOverview({
           </button>
           <button
             type="button"
-            className="btn btn--secondary btn--sm"
+            className="btn btn--secondary btn--sm btn--plus"
             onClick={onReset}
             disabled={actionsDisabled}
           >

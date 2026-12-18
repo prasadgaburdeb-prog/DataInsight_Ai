@@ -2819,3 +2819,269 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* ==========================================================================
+   Cursor-Triggered Button Micro-Interactions (21st.dev-inspired)
+   Applies subtle cursor-following sheen, gentle magnetic pull, and bespoke
+   small icon animations to every clickable button without altering the look.
+   ========================================================================== */
+
+@keyframes iconBounceDown {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  45% {
+    transform: translateY(3px);
+  }
+  70% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes iconPulseBeat {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.18);
+  }
+  65% {
+    transform: scale(0.95);
+  }
+}
+
+@keyframes iconWiggle {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-1.5px) rotate(-1.5deg);
+  }
+  75% {
+    transform: translateX(1.5px) rotate(1.5deg);
+  }
+}
+
+@keyframes readyDotPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px rgba(16, 163, 127, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(16, 163, 127, 0.12);
+  }
+}
+
+/* Cursor-following radial sheen clipped cleanly inside every clickable button */
+.btn,
+.sidebar-tab,
+.filter-pill,
+.sample-chip,
+.copy-btn,
+.modal-close-btn,
+.audit-close-btn,
+.collapsible-trigger,
+.quality-group-toggle,
+.auth-mode-btn,
+.password-toggle,
+.search-clear-btn {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.chat-side-trigger {
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.btn::before,
+.sidebar-tab::before,
+.filter-pill::before,
+.sample-chip::before,
+.copy-btn::before,
+.modal-close-btn::before,
+.audit-close-btn::before,
+.collapsible-trigger::before,
+.quality-group-toggle::before,
+.auth-mode-btn::before,
+.chat-side-trigger::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 180ms var(--ease);
+  background: radial-gradient(
+    95px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(13, 13, 13, 0.075),
+    transparent 72%
+  );
+}
+
+.btn--primary::before,
+.chat-side-trigger::before {
+  background: radial-gradient(
+    110px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.22),
+    transparent 72%
+  );
+}
+
+.btn--danger::before {
+  background: radial-gradient(
+    95px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(180, 35, 24, 0.12),
+    transparent 72%
+  );
+}
+
+.btn-cursor-active:not(:disabled)::before {
+  opacity: 1;
+}
+
+/* Keep button labels/icons cleanly above the cursor sheen layer */
+.btn > *,
+.sidebar-tab > *,
+.filter-pill > *,
+.sample-chip > *,
+.copy-btn > *,
+.modal-close-btn > *,
+.audit-close-btn > *,
+.collapsible-trigger > *,
+.quality-group-toggle > *,
+.auth-mode-btn > *,
+.chat-side-trigger > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Gentle magnetic pull toward cursor (desktop fine pointer only via main.jsx) */
+.btn.btn-cursor-active:not(:disabled),
+.filter-pill.btn-cursor-active:not(:disabled),
+.copy-btn.btn-cursor-active:not(:disabled),
+.modal-close-btn.btn-cursor-active:not(:disabled),
+.audit-close-btn.btn-cursor-active:not(:disabled) {
+  transform: translate3d(var(--tx, 0px), calc(var(--ty, 0px) - 1px), 0);
+}
+
+.sidebar-tab.btn-cursor-active:not(:disabled),
+.auth-mode-btn.btn-cursor-active:not(:disabled) {
+  transform: translate3d(calc(var(--tx, 0px) * 0.5), calc(var(--ty, 0px) * 0.5), 0);
+}
+
+.sample-chip.btn-cursor-active:not(:disabled) {
+  transform: translate3d(var(--tx, 0px), calc(var(--ty, 0px) - 2px), 0);
+}
+
+/* Preserve tactile press compression even when cursor is active */
+.btn.btn-cursor-active:active:not(:disabled),
+.sidebar-tab.btn-cursor-active:active:not(:disabled),
+.filter-pill.btn-cursor-active:active:not(:disabled),
+.sample-chip.btn-cursor-active:active:not(:disabled),
+.copy-btn.btn-cursor-active:active:not(:disabled),
+.modal-close-btn.btn-cursor-active:active:not(:disabled),
+.audit-close-btn.btn-cursor-active:active:not(:disabled),
+.auth-mode-btn.btn-cursor-active:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.97);
+}
+
+/* Bespoke small icon animations on hover (matching Refresh's playful feel) */
+.btn svg,
+.copy-btn svg,
+.modal-close-btn svg,
+.audit-close-btn svg,
+.chat-side-trigger svg,
+.password-toggle svg,
+.sample-chip svg,
+.collapsible-trigger svg,
+.quality-group-toggle svg {
+  transition: transform 220ms var(--ease);
+}
+
+/* 1. Refresh buttons -> smooth 180deg spin */
+.btn--refresh:hover:not(:disabled) svg:not(.icon-spin) {
+  transform: rotate(180deg);
+}
+
+/* 2. Download / Export PDF / CSV / XLSX -> gentle downward arrow bounce */
+.btn--download:hover:not(:disabled) svg {
+  animation: iconBounceDown 480ms var(--ease);
+}
+
+/* 3. New Dataset (+) -> crisp 90deg plus spin */
+.btn--plus:hover:not(:disabled) svg {
+  transform: rotate(90deg) scale(1.06);
+}
+
+/* 4. Sign Out -> exit arrow glides right */
+.btn--signout:hover:not(:disabled) svg {
+  transform: translateX(3px);
+}
+
+/* 5. Activity -> subtle heartbeat pulse pop */
+.header-activity-btn:hover:not(:disabled) svg {
+  animation: iconPulseBeat 460ms var(--ease);
+}
+
+/* 6. Ask AI side trigger & Chat buttons -> bubble tilt + pop & dot pulse */
+.chat-side-trigger:hover svg,
+.btn--chat:hover:not(:disabled) svg {
+  transform: translateY(-1px) rotate(-7deg) scale(1.1);
+}
+
+.chat-side-trigger:hover .chat-side-dot {
+  animation: readyDotPulse 1.1s var(--ease) infinite;
+}
+
+/* 7. Chat Send -> paper-plane diagonal launch */
+.chat-send-btn:hover:not(:disabled) svg {
+  transform: translate(2.5px, -2.5px) rotate(-8deg);
+}
+
+/* 8. Close (x) & Search clear -> crisp 90deg rotation */
+.modal-close-btn:hover:not(:disabled) svg,
+.audit-close-btn:hover:not(:disabled) svg,
+.search-clear-btn:hover:not(:disabled) {
+  transform: rotate(90deg);
+}
+
+/* 9. Copy button -> icon tilt & pop */
+.copy-btn:hover:not(:disabled) svg {
+  transform: scale(1.12) rotate(-5deg);
+}
+
+/* 10. Undo & Reset -> counter-clockwise rewind rotation */
+.btn--undo:hover:not(:disabled) svg {
+  transform: rotate(-45deg);
+}
+
+.btn--reset:hover:not(:disabled) svg {
+  transform: rotate(-180deg);
+}
+
+/* 11. Delete / Danger -> subtle caution wiggle */
+.btn--danger:hover:not(:disabled) {
+  animation: iconWiggle 320ms var(--ease);
+}
+
+/* 12. Sample prompt chips -> arrow glides right */
+.sample-chip:hover:not(:disabled) .sample-chip-arrow {
+  transform: translateX(4px);
+}
+
+/* 13. Password visibility eye -> subtle scale pop */
+.password-toggle:hover:not(:disabled) svg {
+  transform: scale(1.14);
+}
+
+/* 14. Collapsible triggers & quality toggles -> subtle chevron nudge */
+.collapsible-trigger:hover:not(:disabled) .chevron-icon:not(.chevron-icon--open),
+.quality-group-toggle:hover:not(:disabled) .chevron-icon:not(.chevron-icon--open) {
+  transform: translateY(2px);
+}

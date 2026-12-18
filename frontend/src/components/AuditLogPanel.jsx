@@ -297,7 +297,7 @@ export default function AuditLogPanel({
           <div className="audit-modal-header-actions">
             <button
               type="button"
-              className="btn btn--secondary btn--sm"
+              className="btn btn--secondary btn--sm btn--refresh"
               onClick={handleRefresh}
               disabled={isRefreshing || isPurging}
             >
