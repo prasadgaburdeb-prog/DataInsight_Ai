@@ -70,8 +70,8 @@ def _base_layout(title: str, x_title: str, y_title: str, extra: dict[str, Any] |
         "margin": {"l": 56, "r": 24, "t": 48, "b": 56},
         "autosize": True,
         "paper_bgcolor": "#ffffff",
-        "plot_bgcolor": "#f8fafc",
-        "font": {"family": "Inter, Segoe UI, Roboto, sans-serif", "size": 12, "color": "#0f172a"},
+        "plot_bgcolor": "#f7f7f8",
+        "font": {"family": "Inter, Segoe UI, Roboto, sans-serif", "size": 12, "color": "#0d0d0d"},
     }
     if extra:
         layout.update(extra)
@@ -158,7 +158,7 @@ def _build_bar_chart(
             go.Bar(
                 x=x_vals,
                 y=y_vals,
-                marker={"color": "#2563eb"},
+                marker={"color": "#10a37f"},
                 name=y_axis_title,
             )
         ],
@@ -221,7 +221,7 @@ def _build_histogram_chart(
                 width=widths,
                 customdata=hover_labels,
                 hovertemplate="Bin: %{customdata}<br>Count: %{y}<extra></extra>",
-                marker={"color": "#2563eb", "line": {"color": "#ffffff", "width": 1}},
+                marker={"color": "#10a37f", "line": {"color": "#ffffff", "width": 1}},
                 name="Frequency",
             )
         ],
@@ -321,8 +321,8 @@ def _build_line_chart(
                 x=x_vals,
                 y=y_vals,
                 mode="lines+markers",
-                line={"color": "#2563eb", "width": 2},
-                marker={"size": 5, "color": "#1d4ed8"},
+                line={"color": "#0d0d0d", "width": 2},
+                marker={"size": 5, "color": "#10a37f"},
                 name=y_label,
             )
         ],
@@ -412,7 +412,7 @@ def _build_scatter_chart(
                 x=x_vals,
                 y=y_vals,
                 mode="markers",
-                marker={"color": "#2563eb", "size": 7, "opacity": 0.8},
+                marker={"color": "#10a37f", "size": 7, "opacity": 0.8},
                 name=f"{y_column} vs {x_column}",
             )
         ],

@@ -127,7 +127,7 @@ export default function App() {
   const [overview, setOverview] = useState(null);
   const [messages, setMessages] = useState([]);
   const [activeSidebarTab, setActiveSidebarTab] = useState('overview');
-  const [mobileView, setMobileView] = useState('dataset');
+  const [isChatOpen, setIsChatOpen] = useState(false);
 
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -149,7 +149,7 @@ export default function App() {
     setOverview(null);
     setMessages([]);
     setActiveSidebarTab('overview');
-    setMobileView('dataset');
+    setIsChatOpen(false);
     setUploadError('');
     setChatError('');
     setExportError('');
@@ -218,6 +218,17 @@ export default function App() {
     },
     [handleAuthExpired]
   );
+
+  useEffect(() => {
+    if (!isChatOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setIsChatOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isChatOpen]);
 
   useEffect(() => {
     if (isAuthenticated && !sessionId) {
@@ -574,77 +585,10 @@ export default function App() {
         </main>
       ) : (
         <>
-          <nav
-            className="mobile-switcher"
-            role="tablist"
-            aria-label="Mobile workspace view"
-          >
-            <div className="mobile-switcher-track">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mobileView === 'dataset'}
-                className={`mobile-switcher-btn ${
-                  mobileView === 'dataset' ? 'mobile-switcher-btn--active' : ''
-                }`}
-                onClick={() => setMobileView('dataset')}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="M3 9h18" />
-                  <path d="M9 21V9" />
-                </svg>
-                <span>Dataset</span>
-                {sessionId && <span className="switcher-dot" aria-hidden="true" />}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mobileView === 'chat'}
-                className={`mobile-switcher-btn ${
-                  mobileView === 'chat' ? 'mobile-switcher-btn--active' : ''
-                }`}
-                onClick={() => setMobileView('chat')}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                </svg>
-                <span>Chat</span>
-                {messages.length > 0 && (
-                  <span className="switcher-count">{messages.length}</span>
-                )}
-              </button>
-            </div>
-          </nav>
-
-          <main className="app-main">
-            <aside
-              className={`sidebar ${
-                mobileView !== 'dataset' ? 'mobile-hidden' : ''
-              }`}
-            >
+          <main className="app-main app-main--single">
+            <div className="main-content">
               {!sessionId ? (
-                <div className="sidebar-stack">
+                <div className="landing-grid">
                   <UploadPanel
                     onUpload={handleUpload}
                     isUploading={isUploading}
@@ -664,7 +608,7 @@ export default function App() {
                       </div>
                       <button
                         type="button"
-                        className="btn btn--secondary btn--sm"
+                        className="btn btn--secondary btn--sm btn--refresh"
                         onClick={() => loadSavedSessions(authToken)}
                         disabled={isLoadingSessions || isSessionBusy || isUploading}
                       >
@@ -677,7 +621,7 @@ export default function App() {
                           strokeWidth="2.1"
                           strokeLinecap="round"
                           strokeLinejoin="round"
-                          className={isLoadingSessions ? 'icon-spin' : ''}
+                          className={isLoadingSessions ? 'icon-spin' : 'icon-rotate-hover'}
                           aria-hidden="true"
                         >
                           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
@@ -790,34 +734,36 @@ export default function App() {
                   </section>
                 </div>
               ) : (
-                <div className="sidebar-stack">
-                  <div
-                    className="sidebar-tabs"
-                    role="tablist"
-                    aria-label="Dataset workspace tabs"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSidebarTab === 'overview'}
-                      className={`sidebar-tab ${
-                        activeSidebarTab === 'overview' ? 'sidebar-tab--active' : ''
-                      }`}
-                      onClick={() => setActiveSidebarTab('overview')}
+                <div className="workspace-stack">
+                  <div className="workspace-toolbar">
+                    <div
+                      className="sidebar-tabs"
+                      role="tablist"
+                      aria-label="Dataset workspace tabs"
                     >
-                      Overview
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeSidebarTab === 'clean'}
-                      className={`sidebar-tab ${
-                        activeSidebarTab === 'clean' ? 'sidebar-tab--active' : ''
-                      }`}
-                      onClick={() => setActiveSidebarTab('clean')}
-                    >
-                      Clean Data
-                    </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSidebarTab === 'overview'}
+                        className={`sidebar-tab ${
+                          activeSidebarTab === 'overview' ? 'sidebar-tab--active' : ''
+                        }`}
+                        onClick={() => setActiveSidebarTab('overview')}
+                      >
+                        Overview &amp; Details
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeSidebarTab === 'clean'}
+                        className={`sidebar-tab ${
+                          activeSidebarTab === 'clean' ? 'sidebar-tab--active' : ''
+                        }`}
+                        onClick={() => setActiveSidebarTab('clean')}
+                      >
+                        Clean &amp; Export
+                      </button>
+                    </div>
                   </div>
 
                   {activeSidebarTab === 'overview' ? (
@@ -826,6 +772,7 @@ export default function App() {
                       overview={overview}
                       onReset={handleReset}
                       onExportPdf={handleExportPdf}
+                      onOpenChat={() => setIsChatOpen(true)}
                       isExportingPdf={isExportingPdf}
                       exportError={exportError}
                       disabled={isSending}
@@ -843,23 +790,71 @@ export default function App() {
                   )}
                 </div>
               )}
-            </aside>
-
-            <div
-              className={`workspace ${
-                mobileView !== 'chat' ? 'mobile-hidden' : ''
-              }`}
-            >
-              <ChatPanel
-                sessionId={sessionId}
-                overview={overview}
-                messages={messages}
-                isSending={isSending}
-                error={chatError}
-                onSendQuestion={handleSendQuestion}
-              />
             </div>
           </main>
+
+          {/* Always-visible side option button to open the AI Chat Drawer */}
+          <button
+            type="button"
+            className={`chat-side-trigger ${
+              isChatOpen ? 'chat-side-trigger--open' : ''
+            } ${sessionId ? 'chat-side-trigger--ready' : ''}`}
+            onClick={() => setIsChatOpen((prev) => !prev)}
+            aria-expanded={isChatOpen}
+            aria-controls="ai-chat-drawer"
+            aria-label={isChatOpen ? 'Close AI Analyst Chat' : 'Open AI Analyst Chat'}
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span className="chat-side-trigger-label">Ask AI</span>
+            {sessionId && (
+              <span className="chat-side-dot" aria-hidden="true" />
+            )}
+            {messages.length > 0 && (
+              <span className="chat-side-count tabular-nums">
+                {messages.length}
+              </span>
+            )}
+          </button>
+
+          {/* Slide-over Chat Drawer */}
+          {isChatOpen && (
+            <div
+              className="chat-drawer-backdrop"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setIsChatOpen(false);
+              }}
+            >
+              <aside
+                id="ai-chat-drawer"
+                className="chat-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Ask DataInsight AI"
+              >
+                <ChatPanel
+                  sessionId={sessionId}
+                  overview={overview}
+                  messages={messages}
+                  isSending={isSending}
+                  error={chatError}
+                  onSendQuestion={handleSendQuestion}
+                  onClose={() => setIsChatOpen(false)}
+                />
+              </aside>
+            </div>
+          )}
 
           <AuditLogPanel
             isOpen={isAuditOpen}

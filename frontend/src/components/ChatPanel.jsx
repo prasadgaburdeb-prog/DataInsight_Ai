@@ -10,6 +10,7 @@ export default function ChatPanel({
   isSending,
   error,
   onSendQuestion,
+  onClose,
 }) {
   const [question, setQuestion] = useState('');
   const [localError, setLocalError] = useState('');
@@ -99,14 +100,39 @@ export default function ChatPanel({
         <div className="chat-header-title">
           <h2>Ask DataInsight AI</h2>
         </div>
-        <span
-          className={`status-dot ${
-            sessionId ? 'status-dot--ready' : 'status-dot--idle'
-          }`}
-        >
-          <span className="status-indicator" aria-hidden="true" />
-          {sessionId ? 'Dataset Ready' : 'Upload Required'}
-        </span>
+        <div className="chat-header-actions">
+          <span
+            className={`status-dot ${
+              sessionId ? 'status-dot--ready' : 'status-dot--idle'
+            }`}
+          >
+            <span className="status-indicator" aria-hidden="true" />
+            {sessionId ? 'Dataset Ready' : 'Upload Required'}
+          </span>
+          {onClose && (
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm modal-close-btn"
+              onClick={onClose}
+              aria-label="Close AI Chat"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="chat-history" role="log" aria-live="polite">

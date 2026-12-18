@@ -16,6 +16,23 @@ class ReadinessResponse(BaseModel):
     checks: dict[str, Any] = Field(default_factory=dict)
 
 
+class ColumnDetailSchema(BaseModel):
+    name: str
+    dtype: str
+    role: str
+    non_null_count: int
+    null_count: int
+    null_pct: float
+    unique_count: int
+    min: float | None = None
+    max: float | None = None
+    mean: float | None = None
+    median: float | None = None
+    top_value: Any = None
+    top_count: int | None = None
+    sample_values: list[Any] = Field(default_factory=list)
+
+
 class DatasetOverviewSchema(BaseModel):
     row_count: int
     column_count: int
@@ -26,6 +43,10 @@ class DatasetOverviewSchema(BaseModel):
     numeric_columns: list[str]
     categorical_columns: list[str]
     warnings: list[str] = Field(default_factory=list)
+    completeness_pct: float = 100.0
+    memory_usage_bytes: int = 0
+    column_details: list[ColumnDetailSchema] = Field(default_factory=list)
+    sample_rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class UploadResponse(BaseModel):
