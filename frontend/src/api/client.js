@@ -59,7 +59,13 @@ async function requestJson(url, options = {}) {
       credentials: 'include',
       ...options,
     });
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new ApiError('Response paused.', {
+        status: 0,
+        code: 'REQUEST_ABORTED',
+      });
+    }
     throw new ApiError(networkErrorMessage(), {
       status: 0,
       code: 'NETWORK_ERROR',
@@ -173,7 +179,12 @@ export async function fetchDatasetOverview(sessionId, token = null) {
   );
 }
 
-export async function sendChatQuestion(sessionId, question, token = null) {
+export async function sendChatQuestion(
+  sessionId,
+  question,
+  token = null,
+  { signal } = {}
+) {
   return requestJson(`${API_BASE_URL}/api/chat`, {
     method: 'POST',
     headers: buildHeaders(
@@ -187,6 +198,7 @@ export async function sendChatQuestion(sessionId, question, token = null) {
       session_id: sessionId,
       question,
     }),
+    signal,
   });
 }
 

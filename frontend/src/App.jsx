@@ -128,6 +128,8 @@ export default function App() {
   const [messages, setMessages] = useState([]);
   const [activeSidebarTab, setActiveSidebarTab] = useState('overview');
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState(560);
+  const [isResizingDrawer, setIsResizingDrawer] = useState(false);
 
   const [isUploading, setIsUploading] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -139,11 +141,14 @@ export default function App() {
   // Synchronous in-flight guards prevent duplicate submissions on rapid clicks
   const uploadInFlightRef = useRef(false);
   const chatInFlightRef = useRef(false);
+  const chatAbortControllerRef = useRef(null);
   const exportInFlightRef = useRef(false);
   const sessionActionInFlightRef = useRef(false);
   const signOutInFlightRef = useRef(false);
 
   const clearWorkspaceState = useCallback(() => {
+    chatAbortControllerRef.current?.abort();
+    chatAbortControllerRef.current = null;
     setSessionId(null);
     setFilename('');
     setOverview(null);
@@ -364,11 +369,47 @@ export default function App() {
     }
   };
 
+  const handlePauseChat = useCallback(() => {
+    if (chatAbortControllerRef.current) {
+      chatAbortControllerRef.current.abort();
+      chatAbortControllerRef.current = null;
+    }
+  }, []);
+
+  const handleDrawerResizeStart = useCallback((event) => {
+    event.preventDefault();
+    setIsResizingDrawer(true);
+
+    const minWidth = 360;
+    const handleMove = (moveEvent) => {
+      const maxWidth = Math.min(Math.floor(window.innerWidth * 0.94), 1120);
+      const nextWidth = Math.max(
+        minWidth,
+        Math.min(maxWidth, Math.round(window.innerWidth - moveEvent.clientX))
+      );
+      setDrawerWidth(nextWidth);
+    };
+
+    const handleEnd = () => {
+      setIsResizingDrawer(false);
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+  }, []);
+
   const handleSendQuestion = async (questionText) => {
     if (!isAuthenticated || !sessionId || chatInFlightRef.current) return;
     chatInFlightRef.current = true;
     setIsSending(true);
     setChatError('');
+
+    const controller = new AbortController();
+    chatAbortControllerRef.current = controller;
 
     const userMsg = {
       id: `user-${Date.now()}`,
@@ -378,7 +419,9 @@ export default function App() {
     setMessages((prev) => [...prev, userMsg]);
 
     try {
-      const data = await sendChatQuestion(sessionId, questionText, authToken);
+      const data = await sendChatQuestion(sessionId, questionText, authToken, {
+        signal: controller.signal,
+      });
       const assistantMsg = {
         id: `assistant-${Date.now()}`,
         role: 'assistant',
@@ -388,7 +431,17 @@ export default function App() {
       };
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (err) {
-      if (isAuthError(err)) {
+      if (err instanceof ApiError && err.code === 'REQUEST_ABORTED') {
+        const pausedMsg = {
+          id: `assistant-paused-${Date.now()}`,
+          role: 'assistant',
+          content: 'Analysis paused. You can adjust your question and send again.',
+          toolSummary: [],
+          charts: [],
+          isPaused: true,
+        };
+        setMessages((prev) => [...prev, pausedMsg]);
+      } else if (isAuthError(err)) {
         handleAuthExpired(err.message);
       } else if (err instanceof ApiError && err.code === 'SESSION_NOT_FOUND') {
         setChatError(
@@ -402,6 +455,9 @@ export default function App() {
         );
       }
     } finally {
+      if (chatAbortControllerRef.current === controller) {
+        chatAbortControllerRef.current = null;
+      }
       setIsSending(false);
       chatInFlightRef.current = false;
     }
@@ -831,18 +887,36 @@ export default function App() {
           {/* Slide-over Chat Drawer */}
           {isChatOpen && (
             <div
-              className="chat-drawer-backdrop"
+              className={`chat-drawer-backdrop ${
+                isResizingDrawer ? 'chat-drawer-backdrop--resizing' : ''
+              }`}
               onClick={(e) => {
-                if (e.target === e.currentTarget) setIsChatOpen(false);
+                if (e.target === e.currentTarget && !isResizingDrawer) {
+                  setIsChatOpen(false);
+                }
               }}
             >
               <aside
                 id="ai-chat-drawer"
-                className="chat-drawer"
+                className={`chat-drawer ${
+                  isResizingDrawer ? 'chat-drawer--resizing' : ''
+                }`}
+                style={{ width: `${drawerWidth}px` }}
                 role="dialog"
                 aria-modal="true"
                 aria-label="Ask DataInsight AI"
               >
+                <div
+                  className="chat-drawer-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Hold and drag to resize AI chat width"
+                  title="Hold and drag to resize (double-click to reset)"
+                  onPointerDown={handleDrawerResizeStart}
+                  onDoubleClick={() => setDrawerWidth(560)}
+                >
+                  <span className="chat-drawer-resizer-grip" aria-hidden="true" />
+                </div>
                 <ChatPanel
                   sessionId={sessionId}
                   overview={overview}
@@ -850,6 +924,7 @@ export default function App() {
                   isSending={isSending}
                   error={chatError}
                   onSendQuestion={handleSendQuestion}
+                  onPause={handlePauseChat}
                   onClose={() => setIsChatOpen(false)}
                 />
               </aside>

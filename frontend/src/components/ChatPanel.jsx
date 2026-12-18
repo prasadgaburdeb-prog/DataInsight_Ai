@@ -10,6 +10,7 @@ export default function ChatPanel({
   isSending,
   error,
   onSendQuestion,
+  onPause,
   onClose,
 }) {
   const [question, setQuestion] = useState('');
@@ -373,13 +374,32 @@ export default function ChatPanel({
           maxLength={MAX_QUESTION_LENGTH}
           autoComplete="off"
         />
-        <button
-          type="submit"
-          className="btn btn--primary chat-send-btn"
-          disabled={isDisabled || !question.trim()}
-        >
-          <span>{isSending ? 'Analyzing...' : 'Send'}</span>
-          {!isSending && (
+        {isSending ? (
+          <button
+            type="button"
+            className="btn btn--secondary chat-pause-btn"
+            onClick={onPause}
+            aria-label="Pause AI response"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="6" y="4" width="4" height="16" rx="1" />
+              <rect x="14" y="4" width="4" height="16" rx="1" />
+            </svg>
+            <span>Pause</span>
+          </button>
+        ) : (
+          <button
+            type="submit"
+            className="btn btn--primary chat-send-btn"
+            disabled={isDisabled || !question.trim()}
+          >
+            <span>Send</span>
             <svg
               width="15"
               height="15"
@@ -394,8 +414,8 @@ export default function ChatPanel({
               <line x1="22" y1="2" x2="11" y2="13" />
               <polygon points="22 2 15 22 11 13 2 9 22 2" />
             </svg>
-          )}
-        </button>
+          </button>
+        )}
       </form>
     </section>
   );
